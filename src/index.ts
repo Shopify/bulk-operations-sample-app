@@ -1,0 +1,181 @@
+#!/usr/bin/env node
+
+/**
+ * Shopify Store Copy CLI
+ * Main entry point for the store-to-store data migration tool
+ */
+
+import { Command } from "commander";
+import chalk from "chalk";
+import ora from "ora";
+import { ShopifyAuth, FileCredentialStore } from "./lib/auth.js";
+import { BulkOperationManager } from "./lib/bulk-operations.js";
+import { IDMapper } from "./lib/id-mapper.js";
+import { ResourceTransformer } from "./lib/transformer.js";
+import { SchemaIntrospector } from "./lib/schema-introspector.js";
+import { ProductsResourceHandler } from "./resources/products.js";
+import { ExportCache } from "./lib/export-cache.js";
+import type { ResourceType } from "./types/index.js";
+
+const program = new Command();
+
+program
+  .name("store-copy")
+  .description("Copy Shopify store data between shops using bulk operations")
+  .version("1.0.0")
+  .requiredOption("--from <shop>", "Source shop domain (e.g., shop-a.myshopify.com)")
+  .requiredOption("--to <shop>", "Destination shop domain (e.g., shop-b.myshopify.com)")
+  .requiredOption(
+    "--for <resources>",
+    "Comma-separated resource types (products,customers,orders,discounts,content)"
+  )
+  .option("--dry-run", "Validate without executing", false)
+  .option("--resume", "Use cached export if available (skip re-export)", false)
+  .option("--force-export", "Force fresh export, ignore cache", false)
+  .option(
+    "--credentials <path>",
+    "Path to credentials file (default: ~/.shopify-store-copy/credentials.json)"
+  )
+  .action(async (options) => {
+    const { from, to, for: resourcesStr, dryRun, resume, forceExport, credentials } = options;
+
+    console.log(chalk.bold.cyan("\n🏪 Shopify Store Copy Tool\n"));
+
+    // Parse resources
+    const resources = resourcesStr.split(",").map((r: string) => r.trim()) as ResourceType[];
+
+    console.log(chalk.gray(`Source:      ${from}`));
+    console.log(chalk.gray(`Destination: ${to}`));
+    console.log(chalk.gray(`Resources:   ${resources.join(", ")}`));
+    console.log(chalk.gray(`Dry Run:     ${dryRun ? "Yes" : "No"}\n`));
+
+    // Initialize auth - default to file-based credentials at standard location
+    // Use env credentials only if explicitly no file exists at default location
+    const credentialStore = new FileCredentialStore(credentials);
+
+    const auth = new ShopifyAuth(credentialStore);
+
+    // Validate credentials
+    const validateSpinner = ora("Validating credentials...").start();
+
+    try {
+      const [sourceValidation, destValidation] = await Promise.all([
+        auth.validateCredentials(from),
+        auth.validateCredentials(to),
+      ]);
+
+      if (!sourceValidation.valid) {
+        validateSpinner.fail(chalk.red(`Source shop authentication failed`));
+        console.error(chalk.red(`Error: ${sourceValidation.error}`));
+        process.exit(1);
+      }
+
+      if (!destValidation.valid) {
+        validateSpinner.fail(chalk.red(`Destination shop authentication failed`));
+        console.error(chalk.red(`Error: ${destValidation.error}`));
+        process.exit(1);
+      }
+
+      validateSpinner.succeed(
+        chalk.green("Credentials validated for both source and destination shops")
+      );
+
+      console.log(chalk.gray(`Source scopes:      ${sourceValidation.scopes.join(", ")}`));
+      console.log(chalk.gray(`Destination scopes: ${destValidation.scopes.join(", ")}\n`));
+    } catch (error) {
+      validateSpinner.fail(chalk.red("Credential validation failed"));
+      console.error(error);
+      process.exit(1);
+    }
+
+    // Initialize export cache
+    const exportCache = new ExportCache();
+
+    // Initialize core modules
+    const bulkOps = new BulkOperationManager(auth, exportCache);
+    const idMapper = new IDMapper();
+    const schemaIntrospector = new SchemaIntrospector();
+    const transformer = new ResourceTransformer(idMapper, schemaIntrospector);
+
+    // Initialize schema introspection
+    await schemaIntrospector.initialize();
+
+    // Build dependency graph for requested resources
+    const dependencyGraph = await schemaIntrospector.buildDependencyGraph(resources);
+    const sortedResources = schemaIntrospector.topologicalSort(dependencyGraph);
+
+    console.log(
+      chalk.gray(
+        `\nResource order (by dependencies): ${sortedResources.join(" → ")}\n`
+      )
+    );
+
+    // Process each resource type in dependency order
+    for (const resourceType of sortedResources) {
+      console.log(chalk.bold.yellow(`\n📦 Processing: ${resourceType}`));
+
+      if (resourceType === "products") {
+        const handler = new ProductsResourceHandler(bulkOps, idMapper, transformer);
+
+        if (dryRun) {
+          console.log(chalk.yellow("🔍 Dry run mode: Validating products workflow"));
+          // In dry run, just export and count
+          const exported = await handler.export(from, { useCache: resume, forceExport });
+          let count = 0;
+          for await (const item of exported) {
+            if (item["__typename"] === "Product") count++;
+          }
+          console.log(chalk.gray(`Would copy ${count} products to ${to}`));
+        } else {
+          await handler.copy(from, to, { useCache: resume, forceExport });
+        }
+      } else {
+        console.log(chalk.yellow(`⚠️  Resource type "${resourceType}" not yet implemented`));
+      }
+    }
+
+    // Save ID mappings for reference
+    const mappingFile = `id-mappings-${Date.now()}.json`;
+    await idMapper.saveTo(mappingFile);
+    console.log(chalk.gray(`\nID mappings saved to: ${mappingFile}`));
+
+    // Print statistics
+    const stats = idMapper.getStats();
+    console.log(chalk.bold.cyan("\n📊 Copy Statistics:"));
+    console.log(chalk.gray(`Total resources copied: ${stats.total}`));
+    for (const [type, count] of stats.byType.entries()) {
+      console.log(chalk.gray(`  ${type}: ${count}`));
+    }
+
+    console.log(chalk.bold.green("\n✅ Store copy completed!\n"));
+  });
+
+// Command to list cached exports
+program
+  .command("list-exports")
+  .description("List all cached export operations")
+  .option("--shop <shop>", "Filter by shop domain")
+  .action(async (options) => {
+    const exportCache = new ExportCache();
+    const cached = await exportCache.list(options.shop);
+
+    if (cached.length === 0) {
+      console.log(chalk.yellow("\nNo cached exports found.\n"));
+      return;
+    }
+
+    console.log(chalk.bold.cyan("\n📦 Cached Exports\n"));
+
+    for (const entry of cached) {
+      const age = Math.floor((Date.now() - new Date(entry.exportedAt).getTime()) / (60 * 1000));
+      console.log(chalk.bold(`${entry.shop} - ${entry.resourceType}`));
+      console.log(chalk.gray(`  Exported: ${entry.exportedAt} (${age} minutes ago)`));
+      console.log(chalk.gray(`  Objects: ${entry.objectCount}`));
+      console.log(chalk.gray(`  Operation ID: ${entry.operationId}`));
+      console.log(chalk.gray(`  Path: ${entry.jsonlPath}\n`));
+    }
+
+    console.log(chalk.gray(`Total cached exports: ${cached.length}\n`));
+  });
+
+program.parse();

@@ -1,0 +1,243 @@
+/**
+ * Multi-shop authentication management using @shopify/shopify-api
+ */
+
+import { shopifyApi, LATEST_API_VERSION, Session } from "@shopify/shopify-api";
+import "@shopify/shopify-api/adapters/node";
+import type { ShopCredentials } from "../types/index.js";
+import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+/**
+ * Credential storage interface
+ * Can be implemented as file-based, env-based, or custom
+ */
+export interface CredentialStore {
+  getCredentials(shop: string): Promise<ShopCredentials | null>;
+  setCredentials(shop: string, credentials: ShopCredentials): Promise<void>;
+}
+
+/**
+ * File-based credential storage
+ * Reads from ~/.shopify-store-copy/credentials.json
+ */
+export class FileCredentialStore implements CredentialStore {
+  private readonly credentialsPath: string;
+  private credentialsCache: Map<string, ShopCredentials> | null = null;
+
+  constructor(credentialsPath?: string) {
+    this.credentialsPath =
+      credentialsPath ?? join(homedir(), ".shopify-store-copy", "credentials.json");
+  }
+
+  async getCredentials(shop: string): Promise<ShopCredentials | null> {
+    if (!this.credentialsCache) {
+      await this.loadCredentials();
+    }
+
+    // First try direct key lookup
+    const direct = this.credentialsCache?.get(shop);
+    if (direct) {
+      return direct;
+    }
+
+    // If not found, search by the shop property value (in case key is an alias)
+    if (this.credentialsCache) {
+      for (const [, credentials] of this.credentialsCache.entries()) {
+        if (credentials.shop === shop) {
+          return credentials;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  async setCredentials(shop: string, credentials: ShopCredentials): Promise<void> {
+    if (!this.credentialsCache) {
+      await this.loadCredentials();
+    }
+
+    this.credentialsCache?.set(shop, credentials);
+    // In production, would write back to file here
+  }
+
+  private async loadCredentials(): Promise<void> {
+    try {
+      const data = await readFile(this.credentialsPath, "utf-8");
+      const parsed = JSON.parse(data) as Record<string, ShopCredentials>;
+      this.credentialsCache = new Map(Object.entries(parsed));
+    } catch (error) {
+      // File doesn't exist or is invalid, start with empty cache
+      this.credentialsCache = new Map();
+    }
+  }
+}
+
+/**
+ * Environment variable credential store
+ * Reads from SOURCE_SHOP_TOKEN and DEST_SHOP_TOKEN
+ */
+export class EnvCredentialStore implements CredentialStore {
+  async getCredentials(shop: string): Promise<ShopCredentials | null> {
+    // Try to match by shop domain
+    const shopKey = shop.replace(".myshopify.com", "").toUpperCase().replace(/-/g, "_");
+    const token = process.env[`${shopKey}_TOKEN`];
+
+    if (!token) {
+      return null;
+    }
+
+    const result: ShopCredentials = {
+      shop,
+      accessToken: token,
+    };
+
+    const apiVersion = process.env["SHOPIFY_API_VERSION"];
+    if (apiVersion) {
+      return { ...result, apiVersion };
+    }
+
+    return result;
+  }
+
+  async setCredentials(_shop: string, _credentials: ShopCredentials): Promise<void> {
+    throw new Error("Cannot set credentials in environment variable store");
+  }
+}
+
+/**
+ * Multi-shop authentication manager
+ */
+export class ShopifyAuth {
+  private readonly credentialStore: CredentialStore;
+  private readonly shopifyApi: ReturnType<typeof shopifyApi>;
+  private readonly sessions: Map<string, Session>;
+
+  constructor(
+    credentialStore?: CredentialStore,
+    config?: {
+      apiKey?: string;
+      apiSecretKey?: string;
+      hostName?: string;
+      apiVersion?: string;
+    }
+  ) {
+    this.credentialStore = credentialStore ?? new EnvCredentialStore();
+    this.sessions = new Map();
+
+    // Initialize shopifyApi without isCustomStoreApp since we manage tokens per-shop
+    // We'll create sessions manually with customAppSession()
+    this.shopifyApi = shopifyApi({
+      apiKey: config?.apiKey ?? process.env["SHOPIFY_API_KEY"] ?? "not-needed-for-cli",
+      apiSecretKey:
+        config?.apiSecretKey ?? process.env["SHOPIFY_API_SECRET"] ?? "not-needed-for-cli",
+      scopes: ["read_products", "write_products", "read_customers", "write_customers"],
+      hostName: config?.hostName ?? process.env["SHOPIFY_HOST_NAME"] ?? "localhost:3000",
+      apiVersion: (config?.apiVersion as typeof LATEST_API_VERSION) ?? LATEST_API_VERSION,
+      isEmbeddedApp: false,
+      // Note: We do NOT set isCustomStoreApp or adminApiAccessToken here
+      // because we manage per-shop tokens dynamically via customAppSession()
+    });
+  }
+
+  /**
+   * Get or create a session for a shop
+   */
+  async getSession(shop: string): Promise<Session> {
+    // Check if we already have a session
+    const existing = this.sessions.get(shop);
+    if (existing) {
+      return existing;
+    }
+
+    // Retrieve credentials from store
+    const credentials = await this.credentialStore.getCredentials(shop);
+    if (!credentials) {
+      throw new Error(
+        `No credentials found for shop: ${shop}. Please configure credentials in ~/.shopify-store-copy/credentials.json or environment variables.`
+      );
+    }
+
+    // Create new session
+    const session = this.shopifyApi.session.customAppSession(shop);
+    session.accessToken = credentials.accessToken;
+
+    // Store for reuse
+    this.sessions.set(shop, session);
+
+    return session;
+  }
+
+  /**
+   * Create a GraphQL client for a shop
+   */
+  async getGraphQLClient(shop: string): Promise<{
+    query: <T>(query: string, variables?: Record<string, unknown>) => Promise<T>;
+    mutate: <T>(mutation: string, variables?: Record<string, unknown>) => Promise<T>;
+  }> {
+    const session = await this.getSession(shop);
+    const client = new this.shopifyApi.clients.Graphql({ session });
+
+    return {
+      query: async <T>(query: string, variables?: Record<string, unknown>): Promise<T> => {
+        const response = await client.request(query, variables ? { variables } : undefined);
+        return response.data as T;
+      },
+      mutate: async <T>(mutation: string, variables?: Record<string, unknown>): Promise<T> => {
+        const response = await client.request(mutation, variables ? { variables } : undefined);
+        return response.data as T;
+      },
+    };
+  }
+
+  /**
+   * Validate that credentials work for a shop
+   */
+  async validateCredentials(shop: string): Promise<{
+    valid: boolean;
+    scopes: readonly string[];
+    error?: string;
+  }> {
+    try {
+      const client = await this.getGraphQLClient(shop);
+
+      const query = `
+        query {
+          shop {
+            id
+            name
+            myshopifyDomain
+          }
+        }
+      `;
+
+      await client.query<{
+        shop: { id: string; name: string; myshopifyDomain: string };
+      }>(query);
+
+      // Extract scopes from session
+      const session = await this.getSession(shop);
+      const scopes = session.scope?.toString().split(",") ?? [];
+
+      return {
+        valid: true,
+        scopes,
+      };
+    } catch (error) {
+      return {
+        valid: false,
+        scopes: [],
+        error: error instanceof Error ? error.message : "Unknown error",
+      };
+    }
+  }
+
+  /**
+   * Get the Shopify API instance for advanced usage
+   */
+  getApi(): ReturnType<typeof shopifyApi> {
+    return this.shopifyApi;
+  }
+}
