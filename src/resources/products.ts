@@ -128,8 +128,8 @@ export class ProductsResourceHandler {
   ): Promise<AsyncIterable<Record<string, unknown>>> {
     const result = await this.bulkOps.runBulkQuery(shop, PRODUCTS_EXPORT_QUERY, {
       resourceType: "products",
-      useCache: options?.useCache,
-      forceExport: options?.forceExport,
+      ...(options?.useCache !== undefined && { useCache: options.useCache }),
+      ...(options?.forceExport !== undefined && { forceExport: options.forceExport }),
       onProgress: (op) => {
         const objectCount = op.objectCount ?? 0;
         const status = op.status;

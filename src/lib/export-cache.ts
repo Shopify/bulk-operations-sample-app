@@ -7,7 +7,7 @@ import { readFile, writeFile, readdir, mkdir, unlink } from "node:fs/promises";
 import { createReadStream } from "node:fs";
 import { createInterface } from "node:readline";
 import { homedir } from "node:os";
-import { join, dirname } from "node:path";
+import { join } from "node:path";
 import type { ResourceType } from "../types/index.js";
 
 /**

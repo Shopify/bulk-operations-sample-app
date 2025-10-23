@@ -21,7 +21,8 @@ import { randomBytes } from "node:crypto";
 export class BulkOperationManager {
   constructor(
     private readonly auth: ShopifyAuth,
-    private readonly exportCache?: ExportCache
+    private readonly exportCache?: ExportCache,
+    private readonly debug: boolean = false
   ) {}
 
   /**
@@ -48,6 +49,58 @@ export class BulkOperationManager {
 
     const result = await client.query<{ currentBulkOperation: BulkOperation | null }>(query);
     return result.currentBulkOperation;
+  }
+
+  /**
+   * Cancel a running bulk operation
+   */
+  async cancelBulkOperation(shop: string, operationId: string): Promise<{ success: boolean; error?: string }> {
+    const client = await this.auth.getGraphQLClient(shop);
+
+    const mutation = `
+      mutation bulkOperationCancel($id: ID!) {
+        bulkOperationCancel(id: $id) {
+          bulkOperation {
+            id
+            status
+          }
+          userErrors {
+            field
+            message
+          }
+        }
+      }
+    `;
+
+    try {
+      const result = await client.mutate<{
+        bulkOperationCancel: {
+          bulkOperation: BulkOperation | null;
+          userErrors: ReadonlyArray<{ field: readonly string[] | null; message: string }>;
+        };
+      }>(mutation, { id: operationId });
+
+      const { userErrors } = result.bulkOperationCancel;
+
+      if (userErrors.length > 0) {
+        return {
+          success: false,
+          error: userErrors
+            .map((e) => {
+              const fieldPath = e.field ? e.field.join(".") : "general";
+              return `${fieldPath}: ${e.message}`;
+            })
+            .join(", "),
+        };
+      }
+
+      return { success: true };
+    } catch (error) {
+      return {
+        success: false,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
   }
 
   /**
@@ -148,6 +201,19 @@ export class BulkOperationManager {
           };
         }
 
+        // Don't resume operations that are being canceled or already canceled
+        if (currentOp.status === "CANCELING" || currentOp.status === "CANCELED") {
+          console.log(
+            `\n⚠️  Previous bulk operation is ${currentOp.status}, waiting for it to clear...`
+          );
+          // Wait for the operation to clear
+          await new Promise(resolve => setTimeout(resolve, 5000));
+          return {
+            success: false,
+            error: `Previous bulk operation is ${currentOp.status}. Please retry in a moment.`,
+          };
+        }
+
         console.log(
           `\n⚠️  Bulk operation already in progress (${currentOp.id}), continuing from current state...`
         );
@@ -184,7 +250,7 @@ export class BulkOperationManager {
           try {
             await this.exportCache.save(shop, options.resourceType, finalOperation.url, {
               operationId: finalOperation.id,
-              objectCount: finalOperation.objectCount ?? 0,
+              objectCount: Number(finalOperation.objectCount) || 0,
             });
           } catch (error) {
             console.warn(`⚠️  Failed to cache export: ${error}`);
@@ -243,7 +309,7 @@ export class BulkOperationManager {
       try {
         await this.exportCache.save(shop, options.resourceType, finalOperation.url, {
           operationId: finalOperation.id,
-          objectCount: finalOperation.objectCount ?? 0,
+          objectCount: Number(finalOperation.objectCount) || 0,
         });
       } catch (error) {
         console.warn(`⚠️  Failed to cache export: ${error}`);
@@ -341,6 +407,11 @@ export class BulkOperationManager {
         return { success: false, error: "No staged upload target available" };
       }
 
+      // Debug: Log full target object
+      if (this.debug) {
+        console.log(`\n🔍 Debug: Staged upload target:`, JSON.stringify(target, null, 2));
+      }
+
       // Step 3: Upload JSONL file to staged URL
       await this.uploadToStaged(jsonlPath, target.url, target.parameters);
 
@@ -368,12 +439,34 @@ export class BulkOperationManager {
       `;
 
       // Extract path from resourceUrl (format: "tmp/shop-id/bulk/uuid/filename")
+      if (this.debug) {
+        console.log(`\n🔍 Debug: resourceUrl = ${target.resourceUrl}`);
+      }
+
+      // Try to extract path - it might be in the parameters or part of the URL
+      let stagedPath: string;
+
+      // Check if resourceUrl has the path
       const pathMatch = target.resourceUrl.match(/tmp\/.*$/);
-      if (!pathMatch) {
-        return {
-          success: false,
-          error: "Could not extract staged upload path from resourceUrl",
-        };
+      if (pathMatch) {
+        stagedPath = pathMatch[0];
+        if (this.debug) {
+          console.log(`✓ Extracted path from resourceUrl: ${stagedPath}\n`);
+        }
+      } else {
+        // resourceUrl might be just the base, check parameters for the path
+        const keyParam = target.parameters.find(p => p.name === "key");
+        if (keyParam && keyParam.value.startsWith("tmp/")) {
+          stagedPath = keyParam.value;
+          if (this.debug) {
+            console.log(`✓ Extracted path from key parameter: ${stagedPath}\n`);
+          }
+        } else {
+          return {
+            success: false,
+            error: `Could not extract staged upload path from resourceUrl: ${target.resourceUrl}`,
+          };
+        }
       }
 
       const startResult = await client.mutate<{
@@ -383,7 +476,7 @@ export class BulkOperationManager {
         };
       }>(bulkMutationQuery, {
         mutation,
-        stagedUploadPath: pathMatch[0],
+        stagedUploadPath: stagedPath,
       });
 
       const { bulkOperation, userErrors: mutationErrors } =
@@ -410,6 +503,16 @@ export class BulkOperationManager {
       );
 
       if (finalOperation.status !== "COMPLETED") {
+        console.error(`\n❌ Bulk mutation FAILED`);
+        console.error(`   Status: ${finalOperation.status}`);
+        if (finalOperation.url) {
+          console.error(`   Results URL: ${finalOperation.url}`);
+          console.error(`   Download results to see error details`);
+        }
+        if (finalOperation.partialDataUrl) {
+          console.error(`   Partial Data URL: ${finalOperation.partialDataUrl}\n`);
+        }
+
         const result: BulkOperationResult<BulkOperation> = {
           success: false,
           error: `Bulk mutation failed with status: ${finalOperation.status}`,
