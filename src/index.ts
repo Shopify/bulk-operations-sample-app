@@ -102,9 +102,15 @@ program
 
     // Initialize core modules
     const bulkOps = new BulkOperationManager(auth, exportCache, debug);
-    const idMapper = new IDMapper();
+    const idMapper = await IDMapper.create(from, to);
     const schemaIntrospector = new SchemaIntrospector();
     const transformer = new ResourceTransformer(idMapper, schemaIntrospector);
+
+    // Show mappings path
+    const mappingsPath = idMapper.getPath();
+    if (mappingsPath) {
+      console.log(chalk.gray(`ID mappings:     ${mappingsPath}\n`));
+    }
 
     // Initialize schema introspection
     await schemaIntrospector.initialize();
@@ -161,6 +167,8 @@ program
           console.log(chalk.gray(`Would copy ${count} products to ${to}`));
         } else {
           await handler.copy(from, to, { useCache: resume, forceExport });
+          // Save ID mappings after each resource
+          await idMapper.save();
         }
       } else if (resourceType === "customers") {
         const handler = new CustomersResourceHandler(bulkOps, idMapper, transformer);
@@ -176,16 +184,13 @@ program
           console.log(chalk.gray(`Would copy ${count} customers to ${to}`));
         } else {
           await handler.copy(from, to, { useCache: resume, forceExport });
+          // Save ID mappings after each resource
+          await idMapper.save();
         }
       } else {
         console.log(chalk.yellow(`⚠️  Resource type "${resourceType}" not yet implemented`));
       }
     }
-
-    // Save ID mappings for reference
-    const mappingFile = `id-mappings-${Date.now()}.json`;
-    await idMapper.saveTo(mappingFile);
-    console.log(chalk.gray(`\nID mappings saved to: ${mappingFile}`));
 
     // Print statistics
     const stats = idMapper.getStats();
@@ -193,6 +198,11 @@ program
     console.log(chalk.gray(`Total resources copied: ${stats.total}`));
     for (const [type, count] of stats.byType.entries()) {
       console.log(chalk.gray(`  ${type}: ${count}`));
+    }
+
+    if (mappingsPath && stats.total > 0) {
+      console.log(chalk.gray(`\nID mappings persisted at:`));
+      console.log(chalk.gray(`  ${mappingsPath}`));
     }
 
     console.log(chalk.bold.green("\n✅ Store copy completed!\n"));

@@ -3,7 +3,9 @@
  */
 
 import type { IdMapping } from "../types/index.js";
-import { writeFile, readFile } from "node:fs/promises";
+import { writeFile, readFile, mkdir } from "node:fs/promises";
+import { join } from "node:path";
+import { homedir } from "node:os";
 
 /**
  * Manages ID mappings between source and destination shops
@@ -13,11 +15,22 @@ export class IDMapper {
   private mappings: Map<string, string>; // sourceId → destinationId
   private reverseMap: Map<string, string>; // destinationId → sourceId
   private resourceTypeMap: Map<string, string>; // sourceId → resourceType
+  private readonly mappingsPath: string;
 
-  constructor(initialMappings?: readonly IdMapping[]) {
+  constructor(sourceShop?: string, destinationShop?: string, initialMappings?: readonly IdMapping[]) {
     this.mappings = new Map();
     this.reverseMap = new Map();
     this.resourceTypeMap = new Map();
+
+    // Set up mappings path if shop pair is provided
+    if (sourceShop && destinationShop) {
+      const cacheRoot = join(homedir(), ".shopify-store-copy", "mappings");
+      const shopPair = `${sourceShop}-to-${destinationShop}`;
+      this.mappingsPath = join(cacheRoot, shopPair, "id-mappings.json");
+    } else {
+      // Legacy: no path configured, manual save/load required
+      this.mappingsPath = "";
+    }
 
     if (initialMappings) {
       for (const mapping of initialMappings) {
@@ -161,7 +174,31 @@ export class IDMapper {
   }
 
   /**
-   * Save mappings to a file for resume capability
+   * Save mappings to configured path
+   * Only works if IDMapper was initialized with shop pair
+   */
+  async save(): Promise<void> {
+    if (!this.mappingsPath) {
+      throw new Error("IDMapper not configured with shop pair. Use saveTo(filepath) instead.");
+    }
+
+    const data: IdMapping[] = [];
+
+    for (const [sourceId, destinationId] of this.mappings.entries()) {
+      const resourceType = this.resourceTypeMap.get(sourceId) ?? "Unknown";
+      data.push({ sourceId, destinationId, resourceType });
+    }
+
+    // Ensure directory exists
+    const dir = join(this.mappingsPath, "..");
+    await mkdir(dir, { recursive: true });
+
+    await writeFile(this.mappingsPath, JSON.stringify(data, null, 2), "utf-8");
+  }
+
+  /**
+   * Save mappings to a custom file path
+   * Useful for exporting/debugging
    */
   async saveTo(filepath: string): Promise<void> {
     const data: IdMapping[] = [];
@@ -175,13 +212,42 @@ export class IDMapper {
   }
 
   /**
-   * Load mappings from a file
+   * Get the configured mappings file path
+   */
+  getPath(): string | null {
+    return this.mappingsPath || null;
+  }
+
+  /**
+   * Create IDMapper and load existing mappings for shop pair
+   */
+  static async create(sourceShop: string, destinationShop: string): Promise<IDMapper> {
+    const mapper = new IDMapper(sourceShop, destinationShop);
+
+    // Try to load existing mappings
+    try {
+      const content = await readFile(mapper.mappingsPath, "utf-8");
+      const data = JSON.parse(content) as IdMapping[];
+
+      for (const mapping of data) {
+        mapper.addMapping(mapping.sourceId, mapping.destinationId, mapping.resourceType);
+      }
+    } catch {
+      // No existing mappings, start fresh
+    }
+
+    return mapper;
+  }
+
+  /**
+   * Load mappings from a custom file path
+   * Legacy method for backwards compatibility
    */
   static async loadFrom(filepath: string): Promise<IDMapper> {
     try {
       const content = await readFile(filepath, "utf-8");
       const data = JSON.parse(content) as IdMapping[];
-      return new IDMapper(data);
+      return new IDMapper(undefined, undefined, data);
     } catch (error) {
       // File doesn't exist or is invalid, return empty mapper
       return new IDMapper();
