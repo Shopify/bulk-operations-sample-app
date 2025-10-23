@@ -6,16 +6,20 @@ A TypeScript CLI tool for copying data between Shopify shops using bulk operatio
 
 - ✅ **Bulk Operations**: Uses Shopify's bulkOperationRunQuery and bulkOperationRunMutation for efficient large-dataset handling
 - ✅ **Streaming Architecture**: Memory-efficient JSONL processing with async iterables
+- ✅ **Export Caching**: Save hours on re-runs by reusing cached exports with validation
+- ✅ **Resume Capability**: Skip re-export and continue directly to import with `--resume`
 - ✅ **ID Translation**: Automatic source → destination ID mapping with referential integrity
 - ✅ **Schema-Driven**: Introspects GraphQL schema for field mapping and dependency resolution
 - ✅ **Type-Safe**: Full TypeScript with strict mode and discriminated unions
 - ✅ **Progress Tracking**: Real-time progress indicators with ora spinners
 - ✅ **Validated GraphQL**: All queries validated against Shopify Admin API schema
+- ✅ **Debug Mode**: Detailed troubleshooting output with `--debug` flag
+- ✅ **Operation Management**: Cancel running bulk operations before starting new ones
 
 ## Supported Resources
 
 - **Products** ✅ (with variants, images, metafields, collections)
-- **Customers** 🚧 (planned)
+- **Customers** ✅ (with contact info, tags, and metadata)
 - **Orders** 🚧 (read-only, reference)
 - **Discounts** 🚧 (planned)
 - **Content** 🚧 (pages, blogs, metaobjects)
@@ -64,11 +68,34 @@ Create `~/.shopify-store-copy/credentials.json`:
 # Copy products from one shop to another
 ./dist/index.js --from source-shop.myshopify.com --to dest-shop.myshopify.com --for products
 
+# Copy customers
+./dist/index.js --from source-shop.myshopify.com --to dest-shop.myshopify.com --for customers
+
 # Dry run (validate without executing)
 ./dist/index.js --from source-shop.myshopify.com --to dest-shop.myshopify.com --for products --dry-run
 
 # Copy multiple resource types
 ./dist/index.js --from source-shop.myshopify.com --to dest-shop.myshopify.com --for products,customers
+```
+
+### Advanced Features
+
+```bash
+# Resume from cached export (skip re-export, saves hours)
+./dist/index.js --from shop-a --to shop-b --for products --resume
+
+# Force fresh export (ignore cache)
+./dist/index.js --from shop-a --to shop-b --for products --force-export
+
+# Cancel any running bulk operations first
+./dist/index.js --from shop-a --to shop-b --for products --cancel-previous-export
+
+# Enable debug logging for troubleshooting
+./dist/index.js --from shop-a --to shop-b --for products --debug
+
+# List all cached exports
+./dist/index.js list-exports
+./dist/index.js list-exports --shop source-shop.myshopify.com
 ```
 
 ### Using npm scripts
@@ -78,7 +105,7 @@ Create `~/.shopify-store-copy/credentials.json`:
 npm run dev -- --from shop-a --to shop-b --for products
 
 # Production mode
-npm start -- --from shop-a --to shop-b --for products
+npm start -- --from shop-a --to shop-b --for products --resume
 ```
 
 ## Architecture
@@ -89,13 +116,15 @@ npm start -- --from shop-a --to shop-b --for products
 src/
 ├── types/           # TypeScript type definitions with discriminated unions
 ├── lib/             # Core functionality
-│   ├── auth.ts      # Multi-shop authentication with SessionStorage
-│   ├── bulk-operations.ts  # Bulk query/mutation orchestration
-│   ├── schema-introspector.ts  # Dependency graph & field analysis
-│   ├── id-mapper.ts         # Source → destination ID translation
-│   └── transformer.ts       # Query → mutation transformation pipeline
+│   ├── auth.ts                  # Multi-shop authentication with SessionStorage
+│   ├── bulk-operations.ts       # Bulk query/mutation orchestration + caching
+│   ├── export-cache.ts          # Export result caching with validation
+│   ├── schema-introspector.ts   # Dependency graph & field analysis
+│   ├── id-mapper.ts             # Source → destination ID translation (per shop pair)
+│   └── transformer.ts           # Query → mutation transformation pipeline
 ├── resources/       # Resource-specific handlers
-│   └── products.ts  # Products export/transform/import workflow
+│   ├── products.ts  # Products export/transform/import workflow
+│   └── customers.ts # Customers export/transform/import workflow
 └── index.ts        # CLI entry point
 ```
 
@@ -127,6 +156,28 @@ src/
 
 ## Technical Details
 
+### Export Caching
+
+Exports are automatically cached to avoid expensive re-exports:
+
+```typescript
+// Cache structure
+~/.shopify-store-copy/
+├── exports/
+│   └── {shop}/
+│       └── {resource}/
+│           └── export-{timestamp}.jsonl
+└── mappings/
+    └── {source-shop}-to-{dest-shop}/
+        └── id-mappings.json
+
+// Validation before cache reuse
+- Shop match: cache.shop === requestedShop
+- Resource match: cache.resourceType === requestedResourceType
+- Age check: cache age < 7 days (configurable)
+- Non-empty: cache.objectCount > 0
+```
+
 ### ID Mapping
 
 Source shop global IDs (GIDs) are shop-specific and must be rewritten:
@@ -135,6 +186,9 @@ Source shop global IDs (GIDs) are shop-specific and must be rewritten:
 // Source: gid://shopify/Product/123 (source shop)
 // After import: gid://shopify/Product/456 (dest shop)
 // Mapper tracks: 123 → 456 for future references
+
+// Stored per shop pair
+~/.shopify-store-copy/mappings/shop-a-to-shop-b/id-mappings.json
 ```
 
 ### Transformation Pipeline
@@ -223,17 +277,22 @@ npm run build
 ## Project Status
 
 This is a production-ready foundation with:
-- ✅ Complete products copy workflow
+- ✅ Complete products copy workflow (variants, images, metafields, collections)
+- ✅ Complete customers copy workflow (contact info, tags, metadata)
+- ✅ Export caching with validation-gated resume (hours → seconds)
+- ✅ ID mapping persisted per shop pair
+- ✅ Bulk operation cancellation
+- ✅ Debug mode for troubleshooting
 - ✅ Validated GraphQL operations
 - ✅ Type-safe implementation
 - ✅ Memory-efficient streaming
 - ✅ Comprehensive error handling
 
 Remaining work:
-- Customers, orders, discounts, content handlers
+- Orders, discounts, content resource handlers
 - Integration tests with real shops
-- Incremental/differential copy mode
-- Resume from failure capability
+- Incremental/differential copy mode (skip existing resources)
+- Webhook-based operation monitoring (vs polling)
 
 ## References
 
