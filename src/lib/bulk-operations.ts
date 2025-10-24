@@ -202,16 +202,45 @@ export class BulkOperationManager {
         }
 
         // Don't resume operations that are being canceled or already canceled
+        // Keep polling until they clear
         if (currentOp.status === "CANCELING" || currentOp.status === "CANCELED") {
           console.log(
             `\n⚠️  Previous bulk operation is ${currentOp.status}, waiting for it to clear...`
           );
-          // Wait for the operation to clear
-          await new Promise(resolve => setTimeout(resolve, 5000));
-          return {
-            success: false,
-            error: `Previous bulk operation is ${currentOp.status}. Please retry in a moment.`,
-          };
+
+          // Poll until the operation clears (up to 2 minutes)
+          const maxWaitTime = 120000; // 2 minutes
+          const pollInterval = 5000; // 5 seconds
+          const startTime = Date.now();
+
+          while (Date.now() - startTime < maxWaitTime) {
+            await new Promise(resolve => setTimeout(resolve, pollInterval));
+
+            const checkOp = await this.getCurrentBulkOperation(shop);
+            if (!checkOp) {
+              console.log(`✓ Previous operation cleared, continuing...`);
+              // Operation has cleared, fall through to start new operation
+              break;
+            }
+
+            if (checkOp.status !== "CANCELING" && checkOp.status !== "CANCELED") {
+              console.log(`✓ Operation status changed to ${checkOp.status}, continuing...`);
+              break;
+            }
+
+            console.log(`  Still ${checkOp.status}, waiting...`);
+          }
+
+          // Check one more time if operation is still blocking
+          const finalCheck = await this.getCurrentBulkOperation(shop);
+          if (finalCheck && (finalCheck.status === "CANCELING" || finalCheck.status === "CANCELED")) {
+            return {
+              success: false,
+              error: `Previous bulk operation is still ${finalCheck.status} after 2 minutes. Please try again later.`,
+            };
+          }
+
+          // If we get here, operation has cleared - fall through to start new operation
         }
 
         console.log(
@@ -692,5 +721,13 @@ export class BulkOperationManager {
     if (!response.ok) {
       throw new Error(`Failed to upload to staged URL: ${response.statusText}`);
     }
+  }
+
+  /**
+   * Get GraphQL client for regular API queries (not bulk operations)
+   * Use this for targeted queries when you need specific resources by ID
+   */
+  async getGraphQLClient(shop: string) {
+    return await this.auth.getGraphQLClient(shop);
   }
 }

@@ -324,7 +324,7 @@ export class SchemaIntrospector {
             implements: [],
           },
           relatedTypes: [],
-          dependencies: ["Customer", "Product"], // Orders depend on customers and products
+          dependencies: [], // Orders use runtime dependency discovery (export-first pattern)
         };
 
       case "discounts":

@@ -15,6 +15,7 @@ import { ResourceTransformer } from "./lib/transformer.js";
 import { SchemaIntrospector } from "./lib/schema-introspector.js";
 import { ProductsResourceHandler } from "./resources/products.js";
 import { CustomersResourceHandler } from "./resources/customers.js";
+import { OrdersResourceHandler } from "./resources/orders.js";
 import { ExportCache } from "./lib/export-cache.js";
 import type { ResourceType } from "./types/index.js";
 
@@ -185,6 +186,22 @@ program
         } else {
           await handler.copy(from, to, { useCache: resume, forceExport });
           // Save ID mappings after each resource
+          await idMapper.save();
+        }
+      } else if (resourceType === "orders") {
+        const handler = new OrdersResourceHandler(bulkOps, idMapper);
+
+        if (dryRun) {
+          console.log(chalk.yellow("🔍 Dry run mode: Validating orders workflow"));
+          // In dry run, just export and count
+          const exported = await handler.export(from, { useCache: resume, forceExport });
+          const counts = await handler.count(exported);
+          console.log(chalk.gray(`Found ${counts.orders} orders and ${counts.draftOrders} draft orders`));
+          console.log(chalk.gray(`Would create draft orders in ${to}`));
+        } else {
+          // Copy orders as draft orders
+          await handler.copy(from, to, { useCache: resume, forceExport });
+          // Save ID mappings after processing
           await idMapper.save();
         }
       } else {

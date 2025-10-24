@@ -122,11 +122,26 @@ Total resources copied: 25
 - Metafields (namespace, key, value, type)
 - Collection associations (IDs only, collections must exist in destination)
 
+### Customers
+- First name, last name, email
+- Phone, note, tags
+- Locale, tax exempt status
+
+### Orders (Read-Only Export)
+- Order name, email, status
+- Price data (subtotal, total, shipping, tax)
+- Customer references
+- Line items with product/variant references
+- Shipping and billing addresses
+- **Note:** Orders are exported for **dependency tracking only**. They cannot be bulk imported (created via checkout/API only)
+
 ### NOT Copied (Yet)
 - Inventory levels (inventory API, not bulk mutation)
 - Product media (videos, 3D models)
 - Selling plans
 - Bundle components
+- Discounts
+- Content (pages, blogs)
 
 ## Troubleshooting
 
@@ -176,10 +191,15 @@ export DEST_SHOP_TOKEN="shpat_..."
 npm start -- \
   --from source-shop.myshopify.com \
   --to dest-shop.myshopify.com \
-  --for products,customers
+  --for products,customers,orders
 ```
 
-Note: Only `products` is currently implemented. Others will show "not yet implemented".
+**Implemented resources:**
+- `products` - Full export/import with variants, images, metafields
+- `customers` - Full export/import with basic customer data
+- `orders` - Export-only (read-only) for dependency tracking
+
+**Note:** Orders are read-only in Shopify and cannot be bulk imported. They're exported for reference tracking and to identify product/customer dependencies.
 
 ### Custom Credentials File
 
@@ -233,9 +253,10 @@ This is useful for:
 
 ## Support
 
-- Check `IMPLEMENTATION_SUMMARY.md` for architecture details
-- See `README.md` for full documentation
-- Review `progress.md` for implementation status
+- Check `IMPLEMENTATION_SUMMARY.md` for architecture overview
+- See `DEPENDENCY_RESOLUTION_ARCHITECTURE.md` for deep dive on export-first pattern
+- Review `README.md` for full documentation
+- Check `progress.md` for implementation status
 - File issues at https://github.com/your-repo/issues (if public)
 
 ## Important Notes
