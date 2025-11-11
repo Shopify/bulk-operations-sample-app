@@ -1,0 +1,1129 @@
+{
+  "sync": {
+    "totalTimeMs": 32998,
+    "resourcesCreated": 5000,
+    "resourcesPerSecond": 151.52433480817018,
+    "errors": 0,
+    "throttles": 97,
+    "dataPoints": [
+      {
+        "timestamp": 532,
+        "resourcesCreated": 25,
+        "method": "sync"
+      },
+      {
+        "timestamp": 562,
+        "resourcesCreated": 50,
+        "method": "sync"
+      },
+      {
+        "timestamp": 595,
+        "resourcesCreated": 75,
+        "method": "sync"
+      },
+      {
+        "timestamp": 832,
+        "resourcesCreated": 100,
+        "method": "sync"
+      },
+      {
+        "timestamp": 1003,
+        "resourcesCreated": 125,
+        "method": "sync"
+      },
+      {
+        "timestamp": 1038,
+        "resourcesCreated": 150,
+        "method": "sync"
+      },
+      {
+        "timestamp": 1079,
+        "resourcesCreated": 175,
+        "method": "sync"
+      },
+      {
+        "timestamp": 1370,
+        "resourcesCreated": 200,
+        "method": "sync"
+      },
+      {
+        "timestamp": 1468,
+        "resourcesCreated": 225,
+        "method": "sync"
+      },
+      {
+        "timestamp": 1504,
+        "resourcesCreated": 250,
+        "method": "sync"
+      },
+      {
+        "timestamp": 1555,
+        "resourcesCreated": 275,
+        "method": "sync"
+      },
+      {
+        "timestamp": 1838,
+        "resourcesCreated": 300,
+        "method": "sync"
+      },
+      {
+        "timestamp": 1939,
+        "resourcesCreated": 325,
+        "method": "sync"
+      },
+      {
+        "timestamp": 1985,
+        "resourcesCreated": 350,
+        "method": "sync"
+      },
+      {
+        "timestamp": 2064,
+        "resourcesCreated": 375,
+        "method": "sync"
+      },
+      {
+        "timestamp": 2290,
+        "resourcesCreated": 400,
+        "method": "sync"
+      },
+      {
+        "timestamp": 2417,
+        "resourcesCreated": 425,
+        "method": "sync"
+      },
+      {
+        "timestamp": 2469,
+        "resourcesCreated": 450,
+        "method": "sync"
+      },
+      {
+        "timestamp": 2556,
+        "resourcesCreated": 475,
+        "method": "sync"
+      },
+      {
+        "timestamp": 2757,
+        "resourcesCreated": 500,
+        "method": "sync"
+      },
+      {
+        "timestamp": 2868,
+        "resourcesCreated": 525,
+        "method": "sync"
+      },
+      {
+        "timestamp": 2952,
+        "resourcesCreated": 550,
+        "method": "sync"
+      },
+      {
+        "timestamp": 3063,
+        "resourcesCreated": 575,
+        "method": "sync"
+      },
+      {
+        "timestamp": 3233,
+        "resourcesCreated": 600,
+        "method": "sync"
+      },
+      {
+        "timestamp": 3338,
+        "resourcesCreated": 625,
+        "method": "sync"
+      },
+      {
+        "timestamp": 3420,
+        "resourcesCreated": 650,
+        "method": "sync"
+      },
+      {
+        "timestamp": 3529,
+        "resourcesCreated": 675,
+        "method": "sync"
+      },
+      {
+        "timestamp": 3718,
+        "resourcesCreated": 700,
+        "method": "sync"
+      },
+      {
+        "timestamp": 3804,
+        "resourcesCreated": 725,
+        "method": "sync"
+      },
+      {
+        "timestamp": 3903,
+        "resourcesCreated": 750,
+        "method": "sync"
+      },
+      {
+        "timestamp": 4010,
+        "resourcesCreated": 775,
+        "method": "sync"
+      },
+      {
+        "timestamp": 4196,
+        "resourcesCreated": 800,
+        "method": "sync"
+      },
+      {
+        "timestamp": 4278,
+        "resourcesCreated": 825,
+        "method": "sync"
+      },
+      {
+        "timestamp": 4371,
+        "resourcesCreated": 850,
+        "method": "sync"
+      },
+      {
+        "timestamp": 4460,
+        "resourcesCreated": 875,
+        "method": "sync"
+      },
+      {
+        "timestamp": 4661,
+        "resourcesCreated": 900,
+        "method": "sync"
+      },
+      {
+        "timestamp": 4749,
+        "resourcesCreated": 925,
+        "method": "sync"
+      },
+      {
+        "timestamp": 4841,
+        "resourcesCreated": 950,
+        "method": "sync"
+      },
+      {
+        "timestamp": 4977,
+        "resourcesCreated": 975,
+        "method": "sync"
+      },
+      {
+        "timestamp": 5164,
+        "resourcesCreated": 1000,
+        "method": "sync"
+      },
+      {
+        "timestamp": 5249,
+        "resourcesCreated": 1025,
+        "method": "sync"
+      },
+      {
+        "timestamp": 5323,
+        "resourcesCreated": 1050,
+        "method": "sync"
+      },
+      {
+        "timestamp": 5475,
+        "resourcesCreated": 1075,
+        "method": "sync"
+      },
+      {
+        "timestamp": 5630,
+        "resourcesCreated": 1100,
+        "method": "sync"
+      },
+      {
+        "timestamp": 5728,
+        "resourcesCreated": 1125,
+        "method": "sync"
+      },
+      {
+        "timestamp": 5817,
+        "resourcesCreated": 1150,
+        "method": "sync"
+      },
+      {
+        "timestamp": 5944,
+        "resourcesCreated": 1175,
+        "method": "sync"
+      },
+      {
+        "timestamp": 6124,
+        "resourcesCreated": 1200,
+        "method": "sync"
+      },
+      {
+        "timestamp": 6219,
+        "resourcesCreated": 1225,
+        "method": "sync"
+      },
+      {
+        "timestamp": 6290,
+        "resourcesCreated": 1250,
+        "method": "sync"
+      },
+      {
+        "timestamp": 6407,
+        "resourcesCreated": 1275,
+        "method": "sync"
+      },
+      {
+        "timestamp": 6591,
+        "resourcesCreated": 1300,
+        "method": "sync"
+      },
+      {
+        "timestamp": 6686,
+        "resourcesCreated": 1325,
+        "method": "sync"
+      },
+      {
+        "timestamp": 6782,
+        "resourcesCreated": 1350,
+        "method": "sync"
+      },
+      {
+        "timestamp": 6931,
+        "resourcesCreated": 1375,
+        "method": "sync"
+      },
+      {
+        "timestamp": 7071,
+        "resourcesCreated": 1400,
+        "method": "sync"
+      },
+      {
+        "timestamp": 7175,
+        "resourcesCreated": 1425,
+        "method": "sync"
+      },
+      {
+        "timestamp": 7278,
+        "resourcesCreated": 1450,
+        "method": "sync"
+      },
+      {
+        "timestamp": 7407,
+        "resourcesCreated": 1475,
+        "method": "sync"
+      },
+      {
+        "timestamp": 7547,
+        "resourcesCreated": 1500,
+        "method": "sync"
+      },
+      {
+        "timestamp": 7656,
+        "resourcesCreated": 1525,
+        "method": "sync"
+      },
+      {
+        "timestamp": 7748,
+        "resourcesCreated": 1550,
+        "method": "sync"
+      },
+      {
+        "timestamp": 7883,
+        "resourcesCreated": 1575,
+        "method": "sync"
+      },
+      {
+        "timestamp": 8021,
+        "resourcesCreated": 1600,
+        "method": "sync"
+      },
+      {
+        "timestamp": 8146,
+        "resourcesCreated": 1625,
+        "method": "sync"
+      },
+      {
+        "timestamp": 8232,
+        "resourcesCreated": 1650,
+        "method": "sync"
+      },
+      {
+        "timestamp": 8362,
+        "resourcesCreated": 1675,
+        "method": "sync"
+      },
+      {
+        "timestamp": 8496,
+        "resourcesCreated": 1700,
+        "method": "sync"
+      },
+      {
+        "timestamp": 8623,
+        "resourcesCreated": 1725,
+        "method": "sync"
+      },
+      {
+        "timestamp": 8718,
+        "resourcesCreated": 1750,
+        "method": "sync"
+      },
+      {
+        "timestamp": 8823,
+        "resourcesCreated": 1775,
+        "method": "sync"
+      },
+      {
+        "timestamp": 8951,
+        "resourcesCreated": 1800,
+        "method": "sync"
+      },
+      {
+        "timestamp": 9106,
+        "resourcesCreated": 1825,
+        "method": "sync"
+      },
+      {
+        "timestamp": 9187,
+        "resourcesCreated": 1850,
+        "method": "sync"
+      },
+      {
+        "timestamp": 9304,
+        "resourcesCreated": 1875,
+        "method": "sync"
+      },
+      {
+        "timestamp": 9430,
+        "resourcesCreated": 1900,
+        "method": "sync"
+      },
+      {
+        "timestamp": 9574,
+        "resourcesCreated": 1925,
+        "method": "sync"
+      },
+      {
+        "timestamp": 9661,
+        "resourcesCreated": 1950,
+        "method": "sync"
+      },
+      {
+        "timestamp": 9769,
+        "resourcesCreated": 1975,
+        "method": "sync"
+      },
+      {
+        "timestamp": 9911,
+        "resourcesCreated": 2000,
+        "method": "sync"
+      },
+      {
+        "timestamp": 10047,
+        "resourcesCreated": 2025,
+        "method": "sync"
+      },
+      {
+        "timestamp": 10139,
+        "resourcesCreated": 2050,
+        "method": "sync"
+      },
+      {
+        "timestamp": 10240,
+        "resourcesCreated": 2075,
+        "method": "sync"
+      },
+      {
+        "timestamp": 10354,
+        "resourcesCreated": 2100,
+        "method": "sync"
+      },
+      {
+        "timestamp": 10513,
+        "resourcesCreated": 2125,
+        "method": "sync"
+      },
+      {
+        "timestamp": 10605,
+        "resourcesCreated": 2150,
+        "method": "sync"
+      },
+      {
+        "timestamp": 10692,
+        "resourcesCreated": 2175,
+        "method": "sync"
+      },
+      {
+        "timestamp": 10839,
+        "resourcesCreated": 2200,
+        "method": "sync"
+      },
+      {
+        "timestamp": 10985,
+        "resourcesCreated": 2225,
+        "method": "sync"
+      },
+      {
+        "timestamp": 11085,
+        "resourcesCreated": 2250,
+        "method": "sync"
+      },
+      {
+        "timestamp": 11199,
+        "resourcesCreated": 2275,
+        "method": "sync"
+      },
+      {
+        "timestamp": 11342,
+        "resourcesCreated": 2300,
+        "method": "sync"
+      },
+      {
+        "timestamp": 11442,
+        "resourcesCreated": 2325,
+        "method": "sync"
+      },
+      {
+        "timestamp": 11564,
+        "resourcesCreated": 2350,
+        "method": "sync"
+      },
+      {
+        "timestamp": 11664,
+        "resourcesCreated": 2375,
+        "method": "sync"
+      },
+      {
+        "timestamp": 11784,
+        "resourcesCreated": 2400,
+        "method": "sync"
+      },
+      {
+        "timestamp": 11923,
+        "resourcesCreated": 2425,
+        "method": "sync"
+      },
+      {
+        "timestamp": 12021,
+        "resourcesCreated": 2450,
+        "method": "sync"
+      },
+      {
+        "timestamp": 12144,
+        "resourcesCreated": 2475,
+        "method": "sync"
+      },
+      {
+        "timestamp": 12282,
+        "resourcesCreated": 2500,
+        "method": "sync"
+      },
+      {
+        "timestamp": 12382,
+        "resourcesCreated": 2525,
+        "method": "sync"
+      },
+      {
+        "timestamp": 12496,
+        "resourcesCreated": 2550,
+        "method": "sync"
+      },
+      {
+        "timestamp": 12609,
+        "resourcesCreated": 2575,
+        "method": "sync"
+      },
+      {
+        "timestamp": 12737,
+        "resourcesCreated": 2600,
+        "method": "sync"
+      },
+      {
+        "timestamp": 12842,
+        "resourcesCreated": 2625,
+        "method": "sync"
+      },
+      {
+        "timestamp": 12967,
+        "resourcesCreated": 2650,
+        "method": "sync"
+      },
+      {
+        "timestamp": 13088,
+        "resourcesCreated": 2675,
+        "method": "sync"
+      },
+      {
+        "timestamp": 13209,
+        "resourcesCreated": 2700,
+        "method": "sync"
+      },
+      {
+        "timestamp": 13310,
+        "resourcesCreated": 2725,
+        "method": "sync"
+      },
+      {
+        "timestamp": 13433,
+        "resourcesCreated": 2750,
+        "method": "sync"
+      },
+      {
+        "timestamp": 13569,
+        "resourcesCreated": 2775,
+        "method": "sync"
+      },
+      {
+        "timestamp": 13684,
+        "resourcesCreated": 2800,
+        "method": "sync"
+      },
+      {
+        "timestamp": 13782,
+        "resourcesCreated": 2825,
+        "method": "sync"
+      },
+      {
+        "timestamp": 13898,
+        "resourcesCreated": 2850,
+        "method": "sync"
+      },
+      {
+        "timestamp": 14043,
+        "resourcesCreated": 2875,
+        "method": "sync"
+      },
+      {
+        "timestamp": 14161,
+        "resourcesCreated": 2900,
+        "method": "sync"
+      },
+      {
+        "timestamp": 14265,
+        "resourcesCreated": 2925,
+        "method": "sync"
+      },
+      {
+        "timestamp": 14398,
+        "resourcesCreated": 2950,
+        "method": "sync"
+      },
+      {
+        "timestamp": 14508,
+        "resourcesCreated": 2975,
+        "method": "sync"
+      },
+      {
+        "timestamp": 14630,
+        "resourcesCreated": 3000,
+        "method": "sync"
+      },
+      {
+        "timestamp": 14739,
+        "resourcesCreated": 3025,
+        "method": "sync"
+      },
+      {
+        "timestamp": 14895,
+        "resourcesCreated": 3050,
+        "method": "sync"
+      },
+      {
+        "timestamp": 14992,
+        "resourcesCreated": 3075,
+        "method": "sync"
+      },
+      {
+        "timestamp": 15124,
+        "resourcesCreated": 3100,
+        "method": "sync"
+      },
+      {
+        "timestamp": 15241,
+        "resourcesCreated": 3125,
+        "method": "sync"
+      },
+      {
+        "timestamp": 15361,
+        "resourcesCreated": 3150,
+        "method": "sync"
+      },
+      {
+        "timestamp": 15469,
+        "resourcesCreated": 3175,
+        "method": "sync"
+      },
+      {
+        "timestamp": 15595,
+        "resourcesCreated": 3200,
+        "method": "sync"
+      },
+      {
+        "timestamp": 15736,
+        "resourcesCreated": 3225,
+        "method": "sync"
+      },
+      {
+        "timestamp": 15838,
+        "resourcesCreated": 3250,
+        "method": "sync"
+      },
+      {
+        "timestamp": 15943,
+        "resourcesCreated": 3275,
+        "method": "sync"
+      },
+      {
+        "timestamp": 16074,
+        "resourcesCreated": 3300,
+        "method": "sync"
+      },
+      {
+        "timestamp": 16210,
+        "resourcesCreated": 3325,
+        "method": "sync"
+      },
+      {
+        "timestamp": 16320,
+        "resourcesCreated": 3350,
+        "method": "sync"
+      },
+      {
+        "timestamp": 16463,
+        "resourcesCreated": 3375,
+        "method": "sync"
+      },
+      {
+        "timestamp": 16555,
+        "resourcesCreated": 3400,
+        "method": "sync"
+      },
+      {
+        "timestamp": 16673,
+        "resourcesCreated": 3425,
+        "method": "sync"
+      },
+      {
+        "timestamp": 16807,
+        "resourcesCreated": 3450,
+        "method": "sync"
+      },
+      {
+        "timestamp": 16934,
+        "resourcesCreated": 3475,
+        "method": "sync"
+      },
+      {
+        "timestamp": 17028,
+        "resourcesCreated": 3500,
+        "method": "sync"
+      },
+      {
+        "timestamp": 17168,
+        "resourcesCreated": 3525,
+        "method": "sync"
+      },
+      {
+        "timestamp": 17278,
+        "resourcesCreated": 3550,
+        "method": "sync"
+      },
+      {
+        "timestamp": 17403,
+        "resourcesCreated": 3575,
+        "method": "sync"
+      },
+      {
+        "timestamp": 17527,
+        "resourcesCreated": 3600,
+        "method": "sync"
+      },
+      {
+        "timestamp": 17626,
+        "resourcesCreated": 3625,
+        "method": "sync"
+      },
+      {
+        "timestamp": 17726,
+        "resourcesCreated": 3650,
+        "method": "sync"
+      },
+      {
+        "timestamp": 17857,
+        "resourcesCreated": 3675,
+        "method": "sync"
+      },
+      {
+        "timestamp": 17970,
+        "resourcesCreated": 3700,
+        "method": "sync"
+      },
+      {
+        "timestamp": 18080,
+        "resourcesCreated": 3725,
+        "method": "sync"
+      },
+      {
+        "timestamp": 18226,
+        "resourcesCreated": 3750,
+        "method": "sync"
+      },
+      {
+        "timestamp": 18373,
+        "resourcesCreated": 3775,
+        "method": "sync"
+      },
+      {
+        "timestamp": 18610,
+        "resourcesCreated": 3800,
+        "method": "sync"
+      },
+      {
+        "timestamp": 18886,
+        "resourcesCreated": 3825,
+        "method": "sync"
+      },
+      {
+        "timestamp": 19219,
+        "resourcesCreated": 3850,
+        "method": "sync"
+      },
+      {
+        "timestamp": 19463,
+        "resourcesCreated": 3875,
+        "method": "sync"
+      },
+      {
+        "timestamp": 19729,
+        "resourcesCreated": 3900,
+        "method": "sync"
+      },
+      {
+        "timestamp": 19945,
+        "resourcesCreated": 3925,
+        "method": "sync"
+      },
+      {
+        "timestamp": 20307,
+        "resourcesCreated": 3950,
+        "method": "sync"
+      },
+      {
+        "timestamp": 20483,
+        "resourcesCreated": 3975,
+        "method": "sync"
+      },
+      {
+        "timestamp": 20669,
+        "resourcesCreated": 4000,
+        "method": "sync"
+      },
+      {
+        "timestamp": 20916,
+        "resourcesCreated": 4025,
+        "method": "sync"
+      },
+      {
+        "timestamp": 21131,
+        "resourcesCreated": 4050,
+        "method": "sync"
+      },
+      {
+        "timestamp": 21450,
+        "resourcesCreated": 4075,
+        "method": "sync"
+      },
+      {
+        "timestamp": 21697,
+        "resourcesCreated": 4100,
+        "method": "sync"
+      },
+      {
+        "timestamp": 21982,
+        "resourcesCreated": 4125,
+        "method": "sync"
+      },
+      {
+        "timestamp": 22238,
+        "resourcesCreated": 4150,
+        "method": "sync"
+      },
+      {
+        "timestamp": 22556,
+        "resourcesCreated": 4175,
+        "method": "sync"
+      },
+      {
+        "timestamp": 22764,
+        "resourcesCreated": 4200,
+        "method": "sync"
+      },
+      {
+        "timestamp": 22967,
+        "resourcesCreated": 4225,
+        "method": "sync"
+      },
+      {
+        "timestamp": 23211,
+        "resourcesCreated": 4250,
+        "method": "sync"
+      },
+      {
+        "timestamp": 23449,
+        "resourcesCreated": 4275,
+        "method": "sync"
+      },
+      {
+        "timestamp": 23688,
+        "resourcesCreated": 4300,
+        "method": "sync"
+      },
+      {
+        "timestamp": 23938,
+        "resourcesCreated": 4325,
+        "method": "sync"
+      },
+      {
+        "timestamp": 24193,
+        "resourcesCreated": 4350,
+        "method": "sync"
+      },
+      {
+        "timestamp": 24498,
+        "resourcesCreated": 4375,
+        "method": "sync"
+      },
+      {
+        "timestamp": 24736,
+        "resourcesCreated": 4400,
+        "method": "sync"
+      },
+      {
+        "timestamp": 24920,
+        "resourcesCreated": 4425,
+        "method": "sync"
+      },
+      {
+        "timestamp": 25209,
+        "resourcesCreated": 4450,
+        "method": "sync"
+      },
+      {
+        "timestamp": 25412,
+        "resourcesCreated": 4475,
+        "method": "sync"
+      },
+      {
+        "timestamp": 25748,
+        "resourcesCreated": 4500,
+        "method": "sync"
+      },
+      {
+        "timestamp": 25991,
+        "resourcesCreated": 4525,
+        "method": "sync"
+      },
+      {
+        "timestamp": 26245,
+        "resourcesCreated": 4550,
+        "method": "sync"
+      },
+      {
+        "timestamp": 26503,
+        "resourcesCreated": 4575,
+        "method": "sync"
+      },
+      {
+        "timestamp": 26754,
+        "resourcesCreated": 4600,
+        "method": "sync"
+      },
+      {
+        "timestamp": 26970,
+        "resourcesCreated": 4625,
+        "method": "sync"
+      },
+      {
+        "timestamp": 27263,
+        "resourcesCreated": 4650,
+        "method": "sync"
+      },
+      {
+        "timestamp": 27446,
+        "resourcesCreated": 4675,
+        "method": "sync"
+      },
+      {
+        "timestamp": 27732,
+        "resourcesCreated": 4700,
+        "method": "sync"
+      },
+      {
+        "timestamp": 27970,
+        "resourcesCreated": 4725,
+        "method": "sync"
+      },
+      {
+        "timestamp": 28259,
+        "resourcesCreated": 4750,
+        "method": "sync"
+      },
+      {
+        "timestamp": 28481,
+        "resourcesCreated": 4775,
+        "method": "sync"
+      },
+      {
+        "timestamp": 28796,
+        "resourcesCreated": 4800,
+        "method": "sync"
+      },
+      {
+        "timestamp": 29027,
+        "resourcesCreated": 4825,
+        "method": "sync"
+      },
+      {
+        "timestamp": 29285,
+        "resourcesCreated": 4850,
+        "method": "sync"
+      },
+      {
+        "timestamp": 29556,
+        "resourcesCreated": 4875,
+        "method": "sync"
+      },
+      {
+        "timestamp": 29767,
+        "resourcesCreated": 4900,
+        "method": "sync"
+      },
+      {
+        "timestamp": 30039,
+        "resourcesCreated": 4925,
+        "method": "sync"
+      },
+      {
+        "timestamp": 30238,
+        "resourcesCreated": 4950,
+        "method": "sync"
+      },
+      {
+        "timestamp": 30554,
+        "resourcesCreated": 4975,
+        "method": "sync"
+      },
+      {
+        "timestamp": 32998,
+        "resourcesCreated": 5000,
+        "method": "sync"
+      }
+    ]
+  },
+  "bulk": {
+    "totalTimeMs": 111371,
+    "resourcesCreated": 5000,
+    "resourcesPerSecond": 44.89499061694696,
+    "errors": 0,
+    "dataPoints": [
+      {
+        "timestamp": 75029,
+        "resourcesCreated": 200,
+        "method": "bulk"
+      },
+      {
+        "timestamp": 77201,
+        "resourcesCreated": 400,
+        "method": "bulk"
+      },
+      {
+        "timestamp": 77365,
+        "resourcesCreated": 600,
+        "method": "bulk"
+      },
+      {
+        "timestamp": 79493,
+        "resourcesCreated": 800,
+        "method": "bulk"
+      },
+      {
+        "timestamp": 81422,
+        "resourcesCreated": 1000,
+        "method": "bulk"
+      },
+      {
+        "timestamp": 81550,
+        "resourcesCreated": 1200,
+        "method": "bulk"
+      },
+      {
+        "timestamp": 83527,
+        "resourcesCreated": 1400,
+        "method": "bulk"
+      },
+      {
+        "timestamp": 83656,
+        "resourcesCreated": 1800,
+        "method": "bulk"
+      },
+      {
+        "timestamp": 85684,
+        "resourcesCreated": 2000,
+        "method": "bulk"
+      },
+      {
+        "timestamp": 85772,
+        "resourcesCreated": 2200,
+        "method": "bulk"
+      },
+      {
+        "timestamp": 87813,
+        "resourcesCreated": 2400,
+        "method": "bulk"
+      },
+      {
+        "timestamp": 87988,
+        "resourcesCreated": 2600,
+        "method": "bulk"
+      },
+      {
+        "timestamp": 89886,
+        "resourcesCreated": 3000,
+        "method": "bulk"
+      },
+      {
+        "timestamp": 90104,
+        "resourcesCreated": 3200,
+        "method": "bulk"
+      },
+      {
+        "timestamp": 92000,
+        "resourcesCreated": 3400,
+        "method": "bulk"
+      },
+      {
+        "timestamp": 94108,
+        "resourcesCreated": 3600,
+        "method": "bulk"
+      },
+      {
+        "timestamp": 96348,
+        "resourcesCreated": 4000,
+        "method": "bulk"
+      },
+      {
+        "timestamp": 98376,
+        "resourcesCreated": 4200,
+        "method": "bulk"
+      },
+      {
+        "timestamp": 100473,
+        "resourcesCreated": 4400,
+        "method": "bulk"
+      },
+      {
+        "timestamp": 100617,
+        "resourcesCreated": 4600,
+        "method": "bulk"
+      },
+      {
+        "timestamp": 100650,
+        "resourcesCreated": 4800,
+        "method": "bulk"
+      },
+      {
+        "timestamp": 111371,
+        "resourcesCreated": 5000,
+        "method": "bulk"
+      }
+    ]
+  }
+}

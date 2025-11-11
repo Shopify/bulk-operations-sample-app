@@ -129,13 +129,14 @@ export class ShopifyAuth {
 
     // Initialize shopifyApi without isCustomStoreApp since we manage tokens per-shop
     // We'll create sessions manually with customAppSession()
+    // Using 2026-01 API version for bulkOperations query support
     this.shopifyApi = shopifyApi({
       apiKey: config?.apiKey ?? process.env["SHOPIFY_API_KEY"] ?? "not-needed-for-cli",
       apiSecretKey:
         config?.apiSecretKey ?? process.env["SHOPIFY_API_SECRET"] ?? "not-needed-for-cli",
       scopes: ["read_products", "write_products", "read_customers", "write_customers"],
       hostName: config?.hostName ?? process.env["SHOPIFY_HOST_NAME"] ?? "localhost:3000",
-      apiVersion: (config?.apiVersion as typeof LATEST_API_VERSION) ?? LATEST_API_VERSION,
+      apiVersion: (config?.apiVersion as typeof LATEST_API_VERSION) ?? "2026-01",
       isEmbeddedApp: false,
       // Note: We do NOT set isCustomStoreApp or adminApiAccessToken here
       // because we manage per-shop tokens dynamically via customAppSession()

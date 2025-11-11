@@ -1,6 +1,10 @@
-# Shopify Store Copy Tool
+# Shopify Bulk Operations Tools
 
-A TypeScript CLI tool for copying data between Shopify shops using bulk operations. Built with type safety, streaming architecture, and proper dependency resolution.
+A TypeScript toolkit for Shopify bulk operations, featuring:
+1. **Store Copy Tool** - Copy data between Shopify shops
+2. **Performance Benchmark** - Compare Bulk Operations vs Synchronous API
+
+Built with type safety, streaming architecture, and proper dependency resolution.
 
 ## Features
 
@@ -23,6 +27,11 @@ A TypeScript CLI tool for copying data between Shopify shops using bulk operatio
 - **Orders** 🚧 (read-only, reference)
 - **Discounts** 🚧 (planned)
 - **Content** 🚧 (pages, blogs, metaobjects)
+
+## Quick Links
+
+- **[Store Copy Tool Usage](#usage)** - Copy data between shops
+- **[Performance Benchmark](./BENCHMARK.md)** - Compare API methods
 
 ## Installation
 

@@ -52,6 +52,125 @@ export class BulkOperationManager {
   }
 
   /**
+   * Get all running bulk operations (requires 2026-01 API version)
+   * Includes CREATED, RUNNING, and CANCELING states
+   */
+  async getRunningBulkOperations(shop: string): Promise<Array<{ id: string; status: string; createdAt: string; objectCount: string }>> {
+    const client = await this.auth.getGraphQLClient(shop);
+
+    // Query for all non-terminal states (CREATED, RUNNING, CANCELING)
+    const query = `
+      query {
+        bulkOperations(first: 10, query: "status:CREATED OR status:RUNNING OR status:CANCELING type:MUTATION") {
+          edges {
+            node {
+              id
+              status
+              createdAt
+              objectCount
+            }
+          }
+        }
+      }
+    `;
+
+    const result = await client.query<{
+      bulkOperations: {
+        edges: Array<{
+          node: {
+            id: string;
+            status: string;
+            createdAt: string;
+            objectCount: string;
+          };
+        }>;
+      };
+    }>(query);
+
+    return result.bulkOperations.edges.map(edge => edge.node);
+  }
+
+  /**
+   * Get a specific bulk operation by ID using bulkOperations connection
+   */
+  async getBulkOperationById(shop: string, operationId: string): Promise<BulkOperation | null> {
+    const client = await this.auth.getGraphQLClient(shop);
+
+    // Extract the numeric ID from the GID (e.g., "gid://shopify/BulkOperation/123" -> "123")
+    const numericId = operationId.split('/').pop();
+    if (!numericId) {
+      throw new Error(`Invalid operation ID format: ${operationId}`);
+    }
+
+    const query = `
+      query {
+        bulkOperations(first: 1, query: "id:${numericId}") {
+          edges {
+            node {
+              id
+              status
+              errorCode
+              createdAt
+              completedAt
+              objectCount
+              fileSize
+              url
+              partialDataUrl
+            }
+          }
+        }
+      }
+    `;
+
+    const result = await client.query<{
+      bulkOperations: {
+        edges: Array<{
+          node: BulkOperation;
+        }>;
+      };
+    }>(query);
+
+    const firstEdge = result.bulkOperations.edges[0];
+    if (!firstEdge) {
+      return null;
+    }
+
+    return firstEdge.node;
+  }
+
+  /**
+   * Cancel all running bulk operations before starting a new benchmark
+   */
+  async cancelAllRunningOperations(shop: string): Promise<number> {
+    const running = await this.getRunningBulkOperations(shop);
+
+    if (running.length === 0) {
+      return 0;
+    }
+
+    if (this.debug) {
+      console.log(`Found ${running.length} running bulk operations, canceling...`);
+    }
+
+    let canceledCount = 0;
+    for (const op of running) {
+      const result = await this.cancelBulkOperation(shop, op.id);
+      if (result.success) {
+        canceledCount++;
+        if (this.debug) {
+          console.log(`Canceled bulk operation ${op.id}`);
+        }
+      } else {
+        if (this.debug) {
+          console.error(`Failed to cancel bulk operation ${op.id}: ${result.error}`);
+        }
+      }
+    }
+
+    return canceledCount;
+  }
+
+  /**
    * Cancel a running bulk operation
    */
   async cancelBulkOperation(shop: string, operationId: string): Promise<{ success: boolean; error?: string }> {
@@ -720,6 +839,107 @@ export class BulkOperationManager {
 
     if (!response.ok) {
       throw new Error(`Failed to upload to staged URL: ${response.statusText}`);
+    }
+  }
+
+  /**
+   * Upload JSONL content to staged URL and return the resource URL
+   * Used for bulk operations benchmarking
+   */
+  async uploadToStagedUrl(shop: string, jsonlContent: string): Promise<string> {
+    if (this.debug) {
+      console.log(`[uploadToStagedUrl] Shop: ${shop}`);
+    }
+
+    // Write content to temp file
+    const tempFile = join(tmpdir(), `benchmark-${randomBytes(8).toString("hex")}.jsonl`);
+    await writeFile(tempFile, jsonlContent);
+
+    try {
+      // Get GraphQL client
+      const client = await this.auth.getGraphQLClient(shop);
+
+      // Get staged upload URL
+      const stagedUploadMutation = `
+        mutation stagedUploadsCreate($input: [StagedUploadInput!]!) {
+          stagedUploadsCreate(input: $input) {
+            stagedTargets {
+              url
+              resourceUrl
+              parameters {
+                name
+                value
+              }
+            }
+            userErrors {
+              field
+              message
+            }
+          }
+        }
+      `;
+
+      const uploadResult = await client.mutate<{
+        stagedUploadsCreate: {
+          stagedTargets: ReadonlyArray<{
+            url: string;
+            resourceUrl: string;
+            parameters: ReadonlyArray<{ name: string; value: string }>;
+          }>;
+          userErrors: ReadonlyArray<{ field: readonly string[] | null; message: string }>;
+        };
+      }>(stagedUploadMutation, {
+        input: [
+          {
+            resource: "BULK_MUTATION_VARIABLES",
+            filename: "bulk_mutation_input.jsonl",
+            mimeType: "text/jsonl",
+            httpMethod: "POST",
+          },
+        ],
+      });
+
+      const { stagedTargets, userErrors } = uploadResult.stagedUploadsCreate;
+
+      if (this.debug) {
+        console.log(`[uploadToStagedUrl] Full response:`, JSON.stringify(uploadResult, null, 2));
+      }
+
+      if (userErrors.length > 0 || stagedTargets.length === 0) {
+        throw new Error(
+          userErrors.length > 0
+            ? userErrors.map((e) => e.message).join(", ")
+            : "No staged upload target returned"
+        );
+      }
+
+      const target = stagedTargets[0];
+      if (!target) {
+        throw new Error("No staged upload target available");
+      }
+
+      // Extract the "key" parameter which is the stagedUploadPath for bulkOperationRunMutation
+      const keyParam = target.parameters.find(p => p.name === "key");
+      if (!keyParam) {
+        throw new Error("No 'key' parameter found in staged upload response");
+      }
+
+      if (this.debug) {
+        console.log(`[uploadToStagedUrl] Staged URL: ${target.url}`);
+        console.log(`[uploadToStagedUrl] Key (stagedUploadPath): ${keyParam.value}`);
+        console.log(`[uploadToStagedUrl] Parameters:`, target.parameters);
+      }
+
+      // Upload file
+      await this.uploadToStaged(tempFile, target.url, target.parameters);
+
+      // Return the key parameter value, which is what bulkOperationRunMutation expects as stagedUploadPath
+      return keyParam.value;
+    } finally {
+      // Cleanup temp file
+      await unlink(tempFile).catch(() => {
+        // Ignore cleanup errors
+      });
     }
   }
 
