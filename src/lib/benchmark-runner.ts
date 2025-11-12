@@ -7,6 +7,7 @@ import type { BulkOperationManager } from "./bulk-operations.js";
 import type { MetricsCollector, BenchmarkResults } from "./metrics-collector.js";
 import { RateLimiter } from "./rate-limiter.js";
 import { ProductWorkload } from "../workloads/product-workload.js";
+import { BulkQueueManager, type BulkQueueConfig } from "./bulk-queue-manager.js";
 import chalk from "chalk";
 import ora from "ora";
 
@@ -16,16 +17,21 @@ export interface BenchmarkConfig {
   resourceCount: number;
   enableSync: boolean;
   enableBulk: boolean;
+  bucketCount?: number;
 }
 
 interface SharedBenchmarkState {
   bulkCreated: number;
   bulkTotal: number;
   bulkStatus: string;
+  bulkOperations: Map<string, { chunkIndex: number; status: string; objectCount: number }>;
   syncCreated: number;
   syncTotal: number;
   syncConcurrency: number;
   syncThrottles: number;
+  syncRateLimitUtilization: number;
+  mode: "bulk" | "sync"; // Track which phase we're in
+  startTime: number; // Track elapsed time for current phase
 }
 
 /**
@@ -36,14 +42,15 @@ export class BenchmarkRunner {
     private readonly auth: ShopifyAuth,
     private readonly bulkOps: BulkOperationManager,
     private readonly metrics: MetricsCollector,
-    private readonly debug: boolean = false
+    private readonly debug: boolean = false,
+    private readonly forceCanary: boolean = false
   ) {}
 
   /**
    * Run the complete benchmark
    */
   async run(config: BenchmarkConfig): Promise<BenchmarkResults> {
-    const { shop, workload, resourceCount, enableSync, enableBulk } = config;
+    const { shop, workload, resourceCount, enableSync, enableBulk, bucketCount } = config;
 
     // Create workload generator
     const workloadGen = this.createWorkload(workload, resourceCount);
@@ -89,76 +96,116 @@ export class BenchmarkRunner {
       bulkCreated: 0,
       bulkTotal: resourceCount,
       bulkStatus: "initializing",
+      bulkOperations: new Map<string, { chunkIndex: number; status: string; objectCount: number }>(),
       syncCreated: 0,
       syncTotal: resourceCount,
       syncConcurrency: 100,
-      syncThrottles: 0
+      syncThrottles: 0,
+      syncRateLimitUtilization: 100,
+      mode: "bulk" as "bulk" | "sync",
+      startTime: Date.now()
     };
 
     // Shared spinner for both methods
-    const spinner = ora("Initializing...").start();
+    const spinner = ora("Initializing...");
 
-    // Start spinner update loop
-    const updateInterval = setInterval(() => {
-      const bulkText = enableBulk ? `Bulk: ${sharedState.bulkCreated}/${sharedState.bulkTotal} (${sharedState.bulkStatus})` : "";
-      const syncText = enableSync ? `Sync: ${sharedState.syncCreated}/${sharedState.syncTotal} (concurrency: ${sharedState.syncConcurrency}, throttles: ${sharedState.syncThrottles})` : "";
-      const separator = enableBulk && enableSync ? " | " : "";
-      spinner.text = bulkText + separator + syncText;
-    }, 250);
+    // Format elapsed time
+    const formatElapsed = (startTime: number): string => {
+      const elapsedMs = Date.now() - startTime;
+      const seconds = Math.floor(elapsedMs / 1000);
+      const minutes = Math.floor(seconds / 60);
+      const hours = Math.floor(minutes / 60);
+
+      if (hours > 0) {
+        return `${hours}h ${minutes % 60}m ${seconds % 60}s`;
+      } else if (minutes > 0) {
+        return `${minutes}m ${seconds % 60}s`;
+      } else {
+        return `${seconds}s`;
+      }
+    };
+
+    // Spinner update function
+    const updateSpinner = () => {
+      const elapsed = formatElapsed(sharedState.startTime);
+
+      if (sharedState.mode === "bulk") {
+        // Show up to 5 running operations, then summarize completed/failed
+        const ops = Array.from(sharedState.bulkOperations.values()).sort((a, b) => a.chunkIndex - b.chunkIndex);
+
+        const running = ops.filter(op => op.status === "running");
+        const completed = ops.filter(op => op.status === "completed");
+        const failed = ops.filter(op => op.status === "failed");
+
+        // Show the 5 running operations
+        const runningSlots = running.slice(0, 5).map(op => {
+          return `⋯ Chunk ${op.chunkIndex + 1}: ${op.objectCount}`;
+        });
+
+        // Add summary of completed/failed
+        const summary = [];
+        if (completed.length > 0) {
+          const completedChunks = completed.map(op => op.chunkIndex + 1);
+          const rangeStr = completedChunks.length === 1
+            ? `Chunk ${completedChunks[0]}`
+            : `Chunks ${Math.min(...completedChunks)}-${Math.max(...completedChunks)}`;
+          summary.push(`✓ ${rangeStr}: ${completed.reduce((sum, op) => sum + op.objectCount, 0)}`);
+        }
+        if (failed.length > 0) {
+          summary.push(`✗ ${failed.length} failed`);
+        }
+
+        const total = `Total: ${sharedState.bulkCreated}/${sharedState.bulkTotal}`;
+        const parts = [...runningSlots, ...summary, total, `[${elapsed}]`].filter(s => s);
+        spinner.text = parts.join(" | ");
+      } else {
+        // Show sync progress
+        spinner.text = `Sync: ${sharedState.syncCreated}/${sharedState.syncTotal} (concurrency: ${sharedState.syncConcurrency}, throttles: ${sharedState.syncThrottles}, rate limit: ${sharedState.syncRateLimitUtilization.toFixed(1)}%) | [${elapsed}]`;
+      }
+    };
+
+    // Start spinner update loop (will be started after bulk operations are enqueued)
+    let updateInterval: NodeJS.Timeout | undefined;
 
     try {
-      // Start bulk operations first (with retry logic)
-      let bulkStarted = false;
-      if (enableBulk) {
-        const maxRetries = 5;
-        for (let attempt = 1; attempt <= maxRetries; attempt++) {
-          try {
-            // Try to start bulk operations
-            await this.startBulkOperations(shop, workloadGen, sharedState);
-            bulkStarted = true;
-            console.log(chalk.green("✓ Bulk operations started successfully\n"));
-            break;
-          } catch (error: any) {
-            if (error.message?.includes("already in progress")) {
-              console.log(chalk.yellow(`⚠️  Bulk operations still in progress, waiting... (attempt ${attempt}/${maxRetries})`));
+      // If both enabled, run bulk first (completely), then sync
+      if (enableBulk && enableSync) {
+        // Run bulk operations first
+        spinner.start();
+        updateInterval = setInterval(updateSpinner, 250);
+        await this.runBulkOperations(shop, workloadGen, sharedState, bucketCount);
 
-              // Cancel any remaining operations
-              await this.bulkOps.cancelAllRunningOperations(shop);
+        // Bulk complete, now run sync
+        if (updateInterval) clearInterval(updateInterval);
+        spinner.succeed(chalk.green("✅ Bulk operations complete"));
+        console.log(chalk.cyan("\n🔄 Starting synchronous API benchmark...\n"));
 
-              // Wait longer between retries
-              await new Promise(resolve => setTimeout(resolve, 5000));
-            } else {
-              // Different error, re-throw
-              throw error;
-            }
-          }
-        }
-
-        if (!bulkStarted) {
-          throw new Error("Failed to start bulk operations after multiple retries");
-        }
+        // Switch to sync mode and reset timer
+        sharedState.mode = "sync";
+        sharedState.startTime = Date.now();
+        spinner.start();
+        updateInterval = setInterval(updateSpinner, 250);
+        await this.runSyncBenchmark(shop, workloadGen, sharedState);
+      } else if (enableBulk) {
+        // Only bulk
+        spinner.start();
+        updateInterval = setInterval(updateSpinner, 250);
+        await this.runBulkOperations(shop, workloadGen, sharedState, bucketCount);
+      } else if (enableSync) {
+        // Only sync
+        sharedState.mode = "sync";
+        spinner.start();
+        updateInterval = setInterval(updateSpinner, 250);
+        await this.runSyncBenchmark(shop, workloadGen, sharedState);
       }
 
-      // Now start sync in parallel with bulk operations
-      const promises: Promise<void>[] = [];
-
-      if (enableBulk && bulkStarted) {
-        promises.push(this.pollBulkOperations(shop, sharedState));
-      }
-
-      if (enableSync) {
-        promises.push(this.runSyncBenchmark(shop, workloadGen, sharedState));
-      }
-
-      await Promise.all(promises);
-
-      clearInterval(updateInterval);
+      if (updateInterval) clearInterval(updateInterval);
       spinner.succeed(chalk.green("✅ Benchmark complete"));
 
       // Save and return results
       return await this.metrics.save();
     } catch (error) {
-      clearInterval(updateInterval);
+      if (updateInterval) clearInterval(updateInterval);
       spinner.fail(chalk.red("❌ Benchmark failed"));
       throw error;
     }
@@ -185,7 +232,7 @@ export class BenchmarkRunner {
   ): Promise<void> {
     this.metrics.startSync();
 
-    const client = await this.auth.getGraphQLClient(shop);
+    const client = await this.auth.getGraphQLClient(shop, this.forceCanary);
     const rateLimiter = new RateLimiter();
 
     let created = 0;
@@ -239,11 +286,6 @@ export class BenchmarkRunner {
               // Update rate limiter with actual costs from response
               if (result.extensions?.cost?.throttleStatus) {
                 rateLimiter.updateFromResponse(result.extensions.cost.throttleStatus);
-              } else {
-                // Log if throttle status is missing
-                if (this.debug) {
-                  console.log("⚠️ No throttle status in response:", result.extensions);
-                }
               }
 
               if (result.productCreate.userErrors.length === 0 && result.productCreate.product) {
@@ -321,9 +363,9 @@ export class BenchmarkRunner {
     let operationIndex = 0;
     let completedCount = 0;
     let lastAdjustment = Date.now();
-    let lastIncrease = 0;
+    let lastIncrease = Date.now(); // Initialize to start time so first increase happens after 30s
     const ADJUSTMENT_INTERVAL = 250; // Check very frequently (every 250ms)
-    const INCREASE_COOLDOWN = 20000; // Wait 20 seconds after increase before increasing again
+    const INCREASE_COOLDOWN = 30000; // Wait 30 seconds after increase before increasing again
 
     // Track events for persistence
     let lastRateLimitLogTime = 0;
@@ -351,6 +393,7 @@ export class BenchmarkRunner {
       const state = rateLimiter.getThrottleState();
       sharedState.syncConcurrency = concurrency;
       sharedState.syncThrottles = state.consecutiveThrottles;
+      sharedState.syncRateLimitUtilization = rateLimiter.getUtilizationPercent();
 
       if (signal === "increase" && concurrency < MAX_CONCURRENCY) {
         // Check if we've waited long enough since last increase
@@ -372,6 +415,8 @@ export class BenchmarkRunner {
         concurrency = Math.max(MIN_CONCURRENCY, concurrency - 5);
         rateLimiter.resetAdaptiveTracking();
         lastAdjustment = now;
+        // Reset cooldown timer after decrease so we can increase again sooner
+        lastIncrease = now;
         sharedState.syncConcurrency = concurrency;
 
         // Log every concurrency decrease
@@ -411,221 +456,273 @@ export class BenchmarkRunner {
     }
   }
 
-  // Store operation IDs and chunks for polling
-  private bulkOperationData: Array<{ operationId: string; chunkSize: number; index: number }> = [];
-
   /**
-   * Start bulk operations (upload and initiate, but don't poll)
+   * Run bulk operations with automatic chunking and queue management
    */
-  private async startBulkOperations(
+  private async runBulkOperations(
     shop: string,
     workload: ProductWorkload,
-    sharedState: SharedBenchmarkState
+    sharedState: SharedBenchmarkState,
+    bucketCount?: number
   ): Promise<void> {
-    this.metrics.startBulk();
-    sharedState.bulkStatus = "uploading";
+    sharedState.bulkStatus = "preparing";
 
     // Generate JSONL for bulk mutation
     const jsonlLines = workload.generateBulk();
 
-    // Split into 5 chunks for concurrent operations
-    const chunks = this.splitIntoChunks(jsonlLines, 5);
-    this.bulkOperationData = [];
+    // Calculate total input size
+    const inputSizeBytes = jsonlLines.reduce(
+      (sum, line) => sum + Buffer.byteLength(line, "utf8") + 1,
+      0
+    );
 
-    // Start all 5 operations
-    const startPromises = chunks.map(async (chunk, index) => {
-      if (chunk.length === 0) return;
+    this.metrics.startBulk(inputSizeBytes);
 
-      // Upload JSONL to staged URL
-      if (this.debug) {
-        console.log(`\n[Bulk ${index + 1}] Uploading ${chunk.length} products...`);
-      }
-      const stagedUrl = await this.bulkOps.uploadToStagedUrl(shop, chunk.join("\n"));
-      if (this.debug) {
-        console.log(`[Bulk ${index + 1}] Upload complete: ${stagedUrl}`);
-      }
+    // Create queue manager with 100MB file size limit and 5 concurrent operations
+    const config: BulkQueueConfig = {
+      shop,
+      maxConcurrent: 5,
+      maxFileSizeBytes: 100 * 1024 * 1024, // 100 MB
+      pollIntervalMs: 5000, // Check for free slots every 5 seconds
+    };
 
-      // Start bulk mutation
-      if (this.debug) {
-        console.log(`[Bulk ${index + 1}] Starting mutation for shop: ${shop}`);
-        console.log(`[Bulk ${index + 1}] Using staged URL: ${stagedUrl}`);
-      }
+    // Add bucket count if provided (for canary routing)
+    if (bucketCount !== undefined) {
+      config.bucketCount = bucketCount;
+    }
 
-      const mutation = `
-        mutation productCreateBulk($stagedUploadPath: String!) {
-          bulkOperationRunMutation(
-            mutation: "mutation productCreate($input: ProductInput!) { productCreate(input: $input) { product { id } userErrors { message } } }",
-            stagedUploadPath: $stagedUploadPath
-          ) {
-            bulkOperation {
-              id
-              status
-            }
-            userErrors {
-              field
-              message
-            }
-          }
-        }
-      `;
+    const queueManager = new BulkQueueManager(
+      this.bulkOps,
+      config,
+      this.metrics,
+      sharedState,
+      this.debug
+    );
 
-      const client = await this.auth.getGraphQLClient(shop);
-      const result = await client.mutate<{
-        bulkOperationRunMutation: {
-          bulkOperation: { id: string; status: string } | null;
-          userErrors: ReadonlyArray<{ field: readonly string[] | null; message: string }>;
-        };
-      }>(mutation, { stagedUploadPath: stagedUrl });
+    // Chunk the workload based on file size
+    const chunks = queueManager.chunkWorkload(jsonlLines);
 
-      if (result.bulkOperationRunMutation.userErrors.length > 0) {
-        const errorMsg = `Bulk operation ${index + 1} failed: ${result.bulkOperationRunMutation.userErrors.map((e) => e.message).join(", ")}`;
-        throw new Error(errorMsg);
-      }
+    console.log(
+      `\nSplit workload into ${chunks.length} chunks (max 100MB each, 5 concurrent)`
+    );
+    for (const chunk of chunks) {
+      console.log(
+        `  Chunk ${chunk.index + 1}: ${chunk.jsonlLines.length} items, ${(chunk.estimatedSizeBytes / (1024 * 1024)).toFixed(2)} MB`
+      );
+    }
 
-      const operationId = result.bulkOperationRunMutation.bulkOperation?.id;
-      if (!operationId) {
-        throw new Error(`Bulk operation ${index + 1} did not return an ID`);
-      }
-
-      if (this.debug) {
-        console.log(`[Bulk ${index + 1}] Started operation: ${operationId}`);
-      }
-
-      this.bulkOperationData.push({ operationId, chunkSize: chunk.length, index });
-    });
-
-    await Promise.all(startPromises);
     sharedState.bulkStatus = "running";
-  }
 
-  /**
-   * Poll bulk operations until completion
-   */
-  private async pollBulkOperations(
-    shop: string,
-    sharedState: SharedBenchmarkState
-  ): Promise<void> {
-    let totalErrors = 0;
-
-    // Track progress for each operation
-    const progressCounts = new Map<string, number>();
-    this.bulkOperationData.forEach(({ operationId }) => {
-      progressCounts.set(operationId, 0);
-    });
-
-    // Track last recorded total across all operations
-    let lastRecordedTotal = 0;
-
-    const pollingPromises = this.bulkOperationData.map(async ({ operationId, chunkSize, index }) => {
-      let completed = false;
-      let created = 0;
-      let errors = 0;
-
-      while (!completed) {
-        await new Promise((resolve) => setTimeout(resolve, 2000)); // Poll every 2 seconds
-
-        // Retry logic for throttled requests - retry indefinitely with backoff
-        let current = null;
-        let retryCount = 0;
-
-        while (!current) {
-          try {
-            current = await this.bulkOps.getBulkOperationById(shop, operationId);
-          } catch (error: any) {
-            const isThrottled = error.message?.includes("Throttled") ||
-                               error.body?.errors?.graphQLErrors?.some((e: any) =>
-                                 e.message?.includes("Throttled"));
-
-            if (isThrottled) {
-              retryCount++;
-              const backoffMs = Math.min(1000 * Math.pow(2, retryCount), 30000); // Exponential backoff, max 30s
-              if (this.debug) {
-                console.log(`⚠️ Bulk operation ${index + 1} polling throttled, retrying in ${backoffMs}ms (attempt ${retryCount})`);
-              }
-              await new Promise((resolve) => setTimeout(resolve, backoffMs));
-            } else {
-              throw error; // Not a throttle error - fail fast
-            }
-          }
-        }
-
-        if (!current) {
-          if (this.debug) {
-            console.error(`Bulk operation ${index + 1} not found: ${operationId}`);
-          }
-          continue;
-        }
-
-        // Update progress from objectCount
-        const currentCount = current.objectCount ? parseInt(current.objectCount, 10) : 0;
-
-        if (this.debug) {
-          console.log(`Bulk operation ${index + 1}: status=${current.status}, objectCount=${currentCount}, id=${operationId}`);
-        }
-
-        if (current.status === "COMPLETED") {
-          created = currentCount;
-          completed = true;
-          progressCounts.set(operationId, created);
-
-          // Calculate total across all operations
-          const totalCreated = Array.from(progressCounts.values()).reduce((sum, count) => sum + count, 0);
-
-          // Only record if total changed
-          if (totalCreated !== lastRecordedTotal) {
-            this.metrics.recordBulk(totalCreated);
-            lastRecordedTotal = totalCreated;
-          }
-          sharedState.bulkCreated = totalCreated;
-        } else if (current.status === "FAILED" || current.status === "CANCELED") {
-          errors = chunkSize;
-          completed = true;
-          totalErrors += errors;
-          sharedState.bulkStatus = "failed";
-        } else {
-          // Still running - update progress count
-          progressCounts.set(operationId, currentCount);
-
-          // Calculate total across all operations
-          const totalCreated = Array.from(progressCounts.values()).reduce((sum, count) => sum + count, 0);
-
-          // Only record if total changed
-          if (totalCreated !== lastRecordedTotal) {
-            this.metrics.recordBulk(totalCreated);
-            lastRecordedTotal = totalCreated;
-          }
-          sharedState.bulkCreated = totalCreated;
+    // Process all chunks with automatic queue management
+    const mutation = `
+      mutation productCreate($input: ProductInput!) {
+        productCreate(input: $input) {
+          product { id }
+          userErrors { message }
         }
       }
+    `;
 
-      return { created, errors };
-    });
+    const operations = await queueManager.processChunks(chunks, mutation);
 
-    const results = await Promise.all(pollingPromises);
-
-    const totalCreated = results.reduce((sum, r) => sum + r.created, 0);
-    totalErrors = results.reduce((sum, r) => sum + r.errors, 0);
-
-    sharedState.bulkCreated = totalCreated;
-    sharedState.bulkStatus = totalErrors > 0 ? `completed with ${totalErrors} errors` : "completed";
-  }
-
-  /**
-   * Split array into N chunks
-   */
-  private splitIntoChunks<T>(array: T[], n: number): T[][] {
-    const chunkSize = Math.ceil(array.length / n);
-    const chunks: T[][] = [];
-
-    for (let i = 0; i < n; i++) {
-      const start = i * chunkSize;
-      const end = start + chunkSize;
-      const chunk = array.slice(start, end);
-      if (chunk.length > 0) {
-        chunks.push(chunk);
+    // Check for failures
+    const summary = queueManager.getSummary();
+    if (summary.failed > 0) {
+      const failedOps = operations.filter((op) => op.status === "failed");
+      console.error(
+        chalk.red(
+          `\n⚠️  ${summary.failed} of ${summary.totalChunks} bulk operations failed:`
+        )
+      );
+      for (const op of failedOps) {
+        console.error(
+          chalk.red(`  Chunk ${op.chunkIndex + 1}: ${op.error || "Unknown error"}`)
+        );
       }
     }
 
-    return chunks;
+    if (this.debug) {
+      console.log(`\n✅ Bulk operations complete: ${summary.totalObjectsCreated} items created`);
+    }
+
+    sharedState.bulkStatus = "completed";
   }
+
+  /**
+   * Run concurrency benchmark: 5 concurrent vs 1 single bulk operation
+   */
+  async runConcurrencyBenchmark(config: {
+    shop: string;
+    workload: string;
+    resourceCount: number;
+    bucketCount?: number;
+  }): Promise<{
+    concurrent5: { totalTimeMs: number; resourcesCreated: number; errors: number };
+    single: { totalTimeMs: number; resourcesCreated: number; errors: number };
+  }> {
+    const { shop, workload, resourceCount, bucketCount } = config;
+
+    console.log(chalk.bold.cyan("\n⚡ Bulk Operations Concurrency Benchmark\n"));
+    console.log(chalk.gray(`Shop:        ${shop}`));
+    console.log(chalk.gray(`Workload:    ${workload}`));
+    console.log(chalk.gray(`Count:       ${resourceCount} resources per test`));
+    console.log(chalk.gray(`Testing:     5 concurrent operations vs 1 single operation\n`));
+
+    // Cancel any running bulk operations first
+    console.log(chalk.blue("🔍 Checking for running bulk operations..."));
+    const canceled = await this.bulkOps.cancelAllRunningOperations(shop);
+    if (canceled > 0) {
+      console.log(chalk.yellow(`⚠️  Canceled ${canceled} running bulk operation(s)`));
+      console.log(chalk.blue("⏳ Waiting for cancellations to complete..."));
+
+      let stillRunning = true;
+      let attempts = 0;
+      const maxAttempts = 30;
+
+      while (stillRunning && attempts < maxAttempts) {
+        await new Promise(resolve => setTimeout(resolve, 1000));
+        const running = await this.bulkOps.getRunningBulkOperations(shop);
+        stillRunning = running.length > 0;
+        attempts++;
+      }
+
+      if (stillRunning) {
+        console.log(chalk.red(`⚠️  Warning: Some operations still running after ${maxAttempts}s, proceeding anyway\n`));
+      } else {
+        console.log(chalk.green(`✓ All operations canceled\n`));
+      }
+    } else {
+      console.log(chalk.green("✓ No running bulk operations found\n"));
+    }
+
+    // Run 5 concurrent operations first
+    console.log(chalk.bold.yellow("🏁 Test 1: 5 Concurrent Bulk Operations\n"));
+    const concurrent5Result = await this.runBulkWithConcurrency(
+      shop,
+      workload,
+      resourceCount,
+      5,
+      bucketCount
+    );
+
+    console.log(chalk.bold.yellow("\n🏁 Test 2: 1 Single Bulk Operation\n"));
+    const singleResult = await this.runBulkWithConcurrency(
+      shop,
+      workload,
+      resourceCount,
+      1,
+      bucketCount
+    );
+
+    return {
+      concurrent5: concurrent5Result,
+      single: singleResult,
+    };
+  }
+
+  /**
+   * Run bulk operations with specified concurrency level
+   */
+  private async runBulkWithConcurrency(
+    shop: string,
+    workloadType: string,
+    resourceCount: number,
+    maxConcurrent: number,
+    bucketCount?: number
+  ): Promise<{ totalTimeMs: number; resourcesCreated: number; errors: number }> {
+    const workload = this.createWorkload(workloadType, resourceCount);
+    const jsonlLines = workload.generateBulk();
+
+    const inputSizeBytes = jsonlLines.reduce(
+      (sum, line) => sum + Buffer.byteLength(line, "utf8") + 1,
+      0
+    );
+
+    const config: BulkQueueConfig = {
+      shop,
+      maxConcurrent,
+      maxFileSizeBytes: 100 * 1024 * 1024,
+      pollIntervalMs: 5000,
+    };
+
+    if (bucketCount !== undefined) {
+      config.bucketCount = bucketCount;
+    }
+
+    const sharedState = {
+      bulkCreated: 0,
+      bulkTotal: resourceCount,
+      bulkStatus: "running",
+      bulkOperations: new Map<string, { chunkIndex: number; status: string; objectCount: number }>(),
+      syncCreated: 0,
+      syncTotal: 0,
+      syncConcurrency: 0,
+      syncThrottles: 0,
+      syncRateLimitUtilization: 0,
+      mode: "bulk" as "bulk" | "sync",
+      startTime: Date.now()
+    };
+
+    const queueManager = new BulkQueueManager(
+      this.bulkOps,
+      config,
+      undefined, // No metrics collector for this test
+      sharedState,
+      this.debug
+    );
+
+    const chunks = queueManager.chunkWorkload(jsonlLines);
+
+    console.log(
+      `Split into ${chunks.length} chunks (${(inputSizeBytes / (1024 * 1024)).toFixed(2)} MB total, max ${maxConcurrent} concurrent)`
+    );
+
+    const spinner = ora("Starting bulk operations...").start();
+    const updateSpinner = () => {
+      const elapsed = Date.now() - sharedState.startTime;
+      const elapsedSec = Math.floor(elapsed / 1000);
+      const ops = Array.from(sharedState.bulkOperations.values());
+      const running = ops.filter(op => op.status === "running").length;
+      const completed = ops.filter(op => op.status === "completed").length;
+
+      spinner.text = `Running: ${running}/${maxConcurrent} | Completed: ${completed}/${chunks.length} | Created: ${sharedState.bulkCreated}/${resourceCount} | [${elapsedSec}s]`;
+    };
+
+    const updateInterval = setInterval(updateSpinner, 250);
+    const startTime = Date.now();
+
+    const mutation = `
+      mutation productCreate($input: ProductInput!) {
+        productCreate(input: $input) {
+          product { id }
+          userErrors { message }
+        }
+      }
+    `;
+
+    try {
+      await queueManager.processChunks(chunks, mutation);
+      clearInterval(updateInterval);
+
+      const totalTimeMs = Date.now() - startTime;
+      const summary = queueManager.getSummary();
+
+      spinner.succeed(
+        chalk.green(
+          `✅ Complete: ${summary.totalObjectsCreated} resources in ${(totalTimeMs / 1000).toFixed(1)}s (${(summary.totalObjectsCreated / (totalTimeMs / 1000)).toFixed(2)}/sec)`
+        )
+      );
+
+      return {
+        totalTimeMs,
+        resourcesCreated: summary.totalObjectsCreated,
+        errors: summary.failed,
+      };
+    } catch (error) {
+      clearInterval(updateInterval);
+      spinner.fail(chalk.red("❌ Bulk operations failed"));
+      throw error;
+    }
+  }
+
 }

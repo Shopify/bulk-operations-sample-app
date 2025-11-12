@@ -22,14 +22,15 @@ export class BulkOperationManager {
   constructor(
     private readonly auth: ShopifyAuth,
     private readonly exportCache?: ExportCache,
-    private readonly debug: boolean = false
+    private readonly debug: boolean = false,
+    private readonly forceCanary: boolean = false
   ) {}
 
   /**
    * Get the current bulk operation for a shop (if any)
    */
   async getCurrentBulkOperation(shop: string): Promise<BulkOperation | null> {
-    const client = await this.auth.getGraphQLClient(shop);
+    const client = await this.auth.getGraphQLClient(shop, this.forceCanary);
 
     const query = `
       query {
@@ -56,7 +57,7 @@ export class BulkOperationManager {
    * Includes CREATED, RUNNING, and CANCELING states
    */
   async getRunningBulkOperations(shop: string): Promise<Array<{ id: string; status: string; createdAt: string; objectCount: string }>> {
-    const client = await this.auth.getGraphQLClient(shop);
+    const client = await this.auth.getGraphQLClient(shop, this.forceCanary);
 
     // Query for all non-terminal states (CREATED, RUNNING, CANCELING)
     const query = `
@@ -94,7 +95,7 @@ export class BulkOperationManager {
    * Get a specific bulk operation by ID using bulkOperations connection
    */
   async getBulkOperationById(shop: string, operationId: string): Promise<BulkOperation | null> {
-    const client = await this.auth.getGraphQLClient(shop);
+    const client = await this.auth.getGraphQLClient(shop, this.forceCanary);
 
     // Extract the numeric ID from the GID (e.g., "gid://shopify/BulkOperation/123" -> "123")
     const numericId = operationId.split('/').pop();
@@ -174,7 +175,7 @@ export class BulkOperationManager {
    * Cancel a running bulk operation
    */
   async cancelBulkOperation(shop: string, operationId: string): Promise<{ success: boolean; error?: string }> {
-    const client = await this.auth.getGraphQLClient(shop);
+    const client = await this.auth.getGraphQLClient(shop, this.forceCanary);
 
     const mutation = `
       mutation bulkOperationCancel($id: ID!) {
@@ -270,7 +271,7 @@ export class BulkOperationManager {
       }
     }
 
-    const client = await this.auth.getGraphQLClient(shop);
+    const client = await this.auth.getGraphQLClient(shop, this.forceCanary);
 
     // Start the bulk operation
     const startMutation = `
@@ -487,7 +488,7 @@ export class BulkOperationManager {
       onProgress?: (operation: BulkOperation) => void;
     }
   ): Promise<BulkOperationResult<BulkOperation>> {
-    const client = await this.auth.getGraphQLClient(shop);
+    const client = await this.auth.getGraphQLClient(shop, this.forceCanary);
 
     // Step 1: Write data to JSONL file
     const jsonlPath = await this.writeJSONL(data);
@@ -693,7 +694,7 @@ export class BulkOperationManager {
     pollInterval?: number,
     onProgress?: (operation: BulkOperation) => void
   ): Promise<BulkOperation> {
-    const client = await this.auth.getGraphQLClient(shop);
+    const client = await this.auth.getGraphQLClient(shop, this.forceCanary);
     const interval = pollInterval ?? 2000;
 
     const pollQuery = `
@@ -857,7 +858,7 @@ export class BulkOperationManager {
 
     try {
       // Get GraphQL client
-      const client = await this.auth.getGraphQLClient(shop);
+      const client = await this.auth.getGraphQLClient(shop, this.forceCanary);
 
       // Get staged upload URL
       const stagedUploadMutation = `
@@ -948,6 +949,6 @@ export class BulkOperationManager {
    * Use this for targeted queries when you need specific resources by ID
    */
   async getGraphQLClient(shop: string) {
-    return await this.auth.getGraphQLClient(shop);
+    return await this.auth.getGraphQLClient(shop, this.forceCanary);
   }
 }

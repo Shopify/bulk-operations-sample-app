@@ -18,6 +18,7 @@ export interface BenchmarkResult {
   resourcesPerSecond: number;
   errors: number;
   throttles?: number; // Only for sync API
+  inputSizeBytes?: number; // Size of input JSONL data
   dataPoints: DataPoint[];
 }
 
@@ -38,6 +39,7 @@ export class MetricsCollector {
   private syncThrottles = 0;
   private bulkErrors = 0;
   private syncLastRecorded = 0;
+  private bulkInputSizeBytes = 0;
   private readonly targetDataPoints = 200; // Target number of data points to collect for sync
 
   constructor(
@@ -73,10 +75,11 @@ export class MetricsCollector {
   /**
    * Mark the start of bulk operations benchmark
    */
-  startBulk(): void {
+  startBulk(inputSizeBytes?: number): void {
     this.bulkStartTime = Date.now();
     this.bulkDataPoints = [];
     this.bulkErrors = 0;
+    this.bulkInputSizeBytes = inputSizeBytes ?? 0;
   }
 
   /**
@@ -184,6 +187,7 @@ export class MetricsCollector {
       resourcesCreated,
       resourcesPerSecond,
       errors: this.bulkErrors,
+      inputSizeBytes: this.bulkInputSizeBytes,
       dataPoints: this.bulkDataPoints,
     };
   }
@@ -224,6 +228,30 @@ export class MetricsCollector {
       backgroundColour: 'white'
     });
 
+    // Determine appropriate time unit based on max time
+    const maxTimeMs = Math.max(
+      results.sync?.totalTimeMs ?? 0,
+      results.bulk?.totalTimeMs ?? 0
+    );
+
+    const seconds = maxTimeMs / 1000;
+    const minutes = seconds / 60;
+    const hours = minutes / 60;
+
+    let timeDivisor: number;
+    let timeLabel: string;
+
+    if (hours >= 1) {
+      timeDivisor = 1000 * 60 * 60; // Convert to hours
+      timeLabel = "Time (hours)";
+    } else if (minutes >= 1) {
+      timeDivisor = 1000 * 60; // Convert to minutes
+      timeLabel = "Time (minutes)";
+    } else {
+      timeDivisor = 1000; // Convert to seconds
+      timeLabel = "Time (seconds)";
+    }
+
     // Prepare datasets
     const datasets: Array<{
       label: string;
@@ -237,7 +265,7 @@ export class MetricsCollector {
       datasets.push({
         label: "Synchronous API",
         data: results.sync.dataPoints.map((p) => ({
-          x: p.timestamp / 1000, // Convert to seconds
+          x: p.timestamp / timeDivisor,
           y: p.resourcesCreated,
         })),
         borderColor: "rgb(54, 162, 235)",
@@ -250,7 +278,7 @@ export class MetricsCollector {
       datasets.push({
         label: "Bulk Operations API",
         data: results.bulk.dataPoints.map((p) => ({
-          x: p.timestamp / 1000, // Convert to seconds
+          x: p.timestamp / timeDivisor,
           y: p.resourcesCreated,
         })),
         borderColor: "rgb(255, 99, 132)",
@@ -306,7 +334,7 @@ export class MetricsCollector {
             type: "linear" as const,
             title: {
               display: true,
-              text: "Time (seconds)",
+              text: timeLabel,
             },
           },
           y: {

@@ -152,13 +152,15 @@ export class RateLimiter {
       return "decrease";
     }
 
-    // Only allow increases after we've hit at least one throttle (prevents initial burst)
-    // If it's been a while since last throttle and capacity is good, increase
-    if (
-      this.lastThrottleTime !== null &&
-      Date.now() - this.lastThrottleTime > 1000 &&
-      this.consecutiveSuccess >= 1
-    ) {
+    // Signal to increase if we haven't been throttled recently
+    // The actual cooldown timing is handled by the benchmark runner
+    if (this.lastThrottleTime !== null) {
+      // We've been throttled before - be cautious, wait 1 second since last throttle
+      if (Date.now() - this.lastThrottleTime > 1000) {
+        return "increase";
+      }
+    } else {
+      // Never been throttled - signal increase (cooldown handled by runner)
       return "increase";
     }
 
@@ -179,6 +181,14 @@ export class RateLimiter {
   getAvailableCost(): number {
     this.restore();
     return this.availableCost;
+  }
+
+  /**
+   * Get current rate limit utilization as percentage (0-100)
+   */
+  getUtilizationPercent(): number {
+    this.restore();
+    return (this.availableCost / this.maxCost) * 100;
   }
 
   /**

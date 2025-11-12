@@ -114,6 +114,7 @@ export class ShopifyAuth {
   private readonly credentialStore: CredentialStore;
   private readonly shopifyApi: ReturnType<typeof shopifyApi>;
   private readonly sessions: Map<string, Session>;
+  private readonly debug: boolean;
 
   constructor(
     credentialStore?: CredentialStore,
@@ -122,10 +123,12 @@ export class ShopifyAuth {
       apiSecretKey?: string;
       hostName?: string;
       apiVersion?: string;
+      debug?: boolean;
     }
   ) {
     this.credentialStore = credentialStore ?? new EnvCredentialStore();
     this.sessions = new Map();
+    this.debug = config?.debug ?? false;
 
     // Initialize shopifyApi without isCustomStoreApp since we manage tokens per-shop
     // We'll create sessions manually with customAppSession()
@@ -174,20 +177,80 @@ export class ShopifyAuth {
   /**
    * Create a GraphQL client for a shop
    */
-  async getGraphQLClient(shop: string): Promise<{
+  async getGraphQLClient(shop: string, forceCanary: boolean = false): Promise<{
     query: <T>(query: string, variables?: Record<string, unknown>) => Promise<T>;
-    mutate: <T>(mutation: string, variables?: Record<string, unknown>) => Promise<T>;
+    mutate: <T>(mutation: string, variables?: Record<string, unknown>, extraHeaders?: Record<string, string>) => Promise<T>;
   }> {
     const session = await this.getSession(shop);
     const client = new this.shopifyApi.clients.Graphql({ session });
 
+    // Default headers - only add canary header if explicitly requested
+    const defaultHeaders: Record<string, string> = {};
+    if (forceCanary) {
+      defaultHeaders["Shopify-Force-Canary"] = "unstable";
+    }
+
+    const debug = this.debug;
+
     return {
       query: async <T>(query: string, variables?: Record<string, unknown>): Promise<T> => {
-        const response = await client.request(query, variables ? { variables } : undefined);
+        const options = variables
+          ? { variables, headers: defaultHeaders }
+          : { headers: defaultHeaders };
+
+        if (debug) {
+          console.log('\n🔍 Debug: GraphQL Query Request');
+          console.log('  Headers:', JSON.stringify(defaultHeaders, null, 2));
+          console.log('  Query:', query);
+          console.log('  Variables:', variables ? JSON.stringify(variables, null, 2) : 'none\n');
+        }
+
+        const response = await client.request(query, options as any);
+
+        if (debug) {
+          console.log('🔍 Debug: GraphQL Query Response');
+          console.log('  Response Headers:', JSON.stringify(response.headers, null, 2));
+          console.log('  Data:', JSON.stringify(response.data, null, 2));
+
+          // Log canary routing status in debug mode
+          const stage = response.headers?.['X-Shopify-Stage']?.[0] || response.headers?.['x-shopify-stage']?.[0];
+          if (stage) {
+            console.log(`  🎯 Routing: X-Shopify-Stage = ${stage}`);
+          }
+          console.log();
+        }
+
         return response.data as T;
       },
-      mutate: async <T>(mutation: string, variables?: Record<string, unknown>): Promise<T> => {
-        const response = await client.request(mutation, variables ? { variables } : undefined);
+      mutate: async <T>(mutation: string, variables?: Record<string, unknown>, extraHeaders?: Record<string, string>): Promise<T> => {
+        // Merge default headers with any extra headers provided
+        const headers = { ...defaultHeaders, ...extraHeaders };
+        const options = variables
+          ? { variables, headers }
+          : { headers };
+
+        if (debug) {
+          console.log('\n🔍 Debug: GraphQL Mutation Request');
+          console.log('  Headers:', JSON.stringify(headers, null, 2));
+          console.log('  Mutation:', mutation.substring(0, 200) + '...');
+          console.log('  Variables:', variables ? JSON.stringify(variables).substring(0, 200) + '...' : 'none\n');
+        }
+
+        const response = await client.request(mutation, options as any);
+
+        if (debug) {
+          console.log('🔍 Debug: GraphQL Mutation Response');
+          console.log('  Response Headers:', JSON.stringify(response.headers, null, 2));
+          console.log('  Data:', JSON.stringify(response.data, null, 2));
+
+          // Log canary routing status in debug mode
+          const stage = response.headers?.['X-Shopify-Stage']?.[0] || response.headers?.['x-shopify-stage']?.[0];
+          if (stage) {
+            console.log(`  🎯 Routing: X-Shopify-Stage = ${stage}`);
+          }
+          console.log();
+        }
+
         return response.data as T;
       },
     };

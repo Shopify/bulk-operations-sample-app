@@ -13,6 +13,23 @@ import { BulkOperationManager } from "./lib/bulk-operations.js";
 import { BenchmarkRunner } from "./lib/benchmark-runner.js";
 import { MetricsCollector } from "./lib/metrics-collector.js";
 
+/**
+ * Format time in the most appropriate unit
+ */
+function formatTime(ms: number): { value: string; unit: string; unitLong: string } {
+  const seconds = ms / 1000;
+  const minutes = seconds / 60;
+  const hours = minutes / 60;
+
+  if (hours >= 1) {
+    return { value: hours.toFixed(2), unit: "hrs", unitLong: "hours" };
+  } else if (minutes >= 1) {
+    return { value: minutes.toFixed(2), unit: "min", unitLong: "minutes" };
+  } else {
+    return { value: seconds.toFixed(2), unit: "sec", unitLong: "seconds" };
+  }
+}
+
 const program = new Command();
 
 program
@@ -49,8 +66,13 @@ program
     "--credentials <path>",
     "Path to credentials file (default: ~/.shopify-store-copy/credentials.json)"
   )
+  .option(
+    "--bucket-count <number>",
+    "Bucket count for bulk operations"
+  )
+  .option("--canary", "Force routing to canary environment", false)
   .action(async (options) => {
-    const { shop, workload, count, methods, output, debug, credentials } = options;
+    const { shop, workload, count, methods, output, debug, credentials, bucketCount, canary } = options;
 
     // Validate required options
     if (!shop) {
@@ -86,7 +108,7 @@ program
 
     // Initialize auth
     const credentialStore = new FileCredentialStore(credentials);
-    const auth = new ShopifyAuth(credentialStore);
+    const auth = new ShopifyAuth(credentialStore, { debug });
 
     // Validate credentials
     const validateSpinner = ora("Validating credentials...").start();
@@ -108,35 +130,58 @@ program
       process.exit(1);
     }
 
+    // Parse bucket count if provided
+    const parsedBucketCount = bucketCount ? parseInt(bucketCount, 10) : undefined;
+    if (bucketCount && (isNaN(parsedBucketCount!) || parsedBucketCount! <= 0)) {
+      console.error(chalk.red("\nError: --bucket-count must be a positive number\n"));
+      process.exit(1);
+    }
+
     // Initialize benchmark components
-    const bulkOps = new BulkOperationManager(auth, undefined, debug);
+    const bulkOps = new BulkOperationManager(auth, undefined, debug, canary);
     const metricsCollector = new MetricsCollector(output, resourceCount);
     const benchmarkRunner = new BenchmarkRunner(
       auth,
       bulkOps,
       metricsCollector,
-      debug
+      debug,
+      canary
     );
 
     // Run benchmarks
     console.log(chalk.bold.yellow("🏁 Starting benchmark...\n"));
 
     try {
-      const results = await benchmarkRunner.run({
+      // Build config object
+      const benchmarkConfig: {
+        shop: string;
+        workload: string;
+        resourceCount: number;
+        enableSync: boolean;
+        enableBulk: boolean;
+        bucketCount?: number;
+      } = {
         shop,
         workload,
         resourceCount,
         enableSync,
         enableBulk,
-      });
+      };
+
+      // Add bucket count if provided
+      if (parsedBucketCount !== undefined) {
+        benchmarkConfig.bucketCount = parsedBucketCount;
+      }
+
+      const results = await benchmarkRunner.run(benchmarkConfig);
 
       // Display results
       console.log(chalk.bold.cyan("\n📊 Benchmark Results\n"));
 
       if (results.sync) {
-        const totalHours = (results.sync.totalTimeMs / (1000 * 60 * 60)).toFixed(2);
+        const time = formatTime(results.sync.totalTimeMs);
         console.log(chalk.bold("Synchronous API:"));
-        console.log(chalk.gray(`  Total time:        ${totalHours} hours (${results.sync.totalTimeMs}ms)`));
+        console.log(chalk.gray(`  Total time:        ${time.value} ${time.unit}`));
         console.log(chalk.gray(`  Resources created: ${results.sync.resourcesCreated}`));
         console.log(chalk.gray(`  Rate:              ${results.sync.resourcesPerSecond.toFixed(2)}/sec`));
         console.log(chalk.gray(`  Throttles:         ${results.sync.throttles || 0}`));
@@ -144,9 +189,13 @@ program
       }
 
       if (results.bulk) {
-        const totalHours = (results.bulk.totalTimeMs / (1000 * 60 * 60)).toFixed(2);
+        const time = formatTime(results.bulk.totalTimeMs);
+        const inputSizeMB = results.bulk.inputSizeBytes
+          ? (results.bulk.inputSizeBytes / (1024 * 1024)).toFixed(2)
+          : "N/A";
         console.log(chalk.bold("Bulk Operations API:"));
-        console.log(chalk.gray(`  Total time:        ${totalHours} hours (${results.bulk.totalTimeMs}ms)`));
+        console.log(chalk.gray(`  Input size:        ${inputSizeMB} MB`));
+        console.log(chalk.gray(`  Total time:        ${time.value} ${time.unit}`));
         console.log(chalk.gray(`  Resources created: ${results.bulk.resourcesCreated}`));
         console.log(chalk.gray(`  Rate:              ${results.bulk.resourcesPerSecond.toFixed(2)}/sec`));
         console.log(chalk.gray(`  Errors:            ${results.bulk.errors}\n`));
@@ -154,7 +203,7 @@ program
 
       if (results.sync && results.bulk) {
         const speedup = results.bulk.totalTimeMs / results.sync.totalTimeMs;
-        const winner = speedup > 1 ? "Bulk Operations" : "Synchronous";
+        const winner = speedup > 1 ? "Synchronous" : "Bulk Operations";
         const percentage = Math.abs((1 - speedup) * 100).toFixed(1);
 
         console.log(chalk.bold.green(`Winner: ${winner}`));
@@ -181,18 +230,20 @@ program
     "--credentials <path>",
     "Path to credentials file (default: ~/.shopify-store-copy/credentials.json)"
   )
+  .option("--debug", "Enable debug logging", false)
+  .option("--canary", "Force routing to canary environment", false)
   .action(async (options) => {
-    const { shop, credentials } = options;
+    const { shop, credentials, debug, canary } = options;
 
     console.log(chalk.bold.cyan("\n🔍 Checking Running Bulk Operations\n"));
     console.log(chalk.gray(`Shop: ${shop}\n`));
 
     // Initialize auth
     const credentialStore = new FileCredentialStore(credentials);
-    const auth = new ShopifyAuth(credentialStore);
+    const auth = new ShopifyAuth(credentialStore, { debug });
 
     // Initialize bulk ops manager
-    const bulkOps = new BulkOperationManager(auth);
+    const bulkOps = new BulkOperationManager(auth, undefined, debug, canary);
 
     try {
       const running = await bulkOps.getRunningBulkOperations(shop);
@@ -212,6 +263,140 @@ program
       }
     } catch (error) {
       console.error(chalk.red("\n❌ Failed to list operations:"));
+      console.error(error);
+      process.exit(1);
+    }
+  });
+
+program
+  .command("concurrency")
+  .description("Benchmark 5 concurrent bulk operations vs 1 single operation")
+  .requiredOption("--shop <shop>", "Test shop domain (e.g., test-shop.myshopify.com)")
+  .option(
+    "--workload <type>",
+    "Workload type: products, customers, orders, metaobjects",
+    "products"
+  )
+  .option(
+    "--count <number>",
+    "Number of resources to create per test",
+    "1000"
+  )
+  .option("--debug", "Enable debug logging", false)
+  .option(
+    "--credentials <path>",
+    "Path to credentials file (default: ~/.shopify-store-copy/credentials.json)"
+  )
+  .option(
+    "--bucket-count <number>",
+    "Bucket count for bulk operations"
+  )
+  .option("--canary", "Force routing to canary environment", false)
+  .action(async (options) => {
+    const { shop, workload, count, debug, credentials, bucketCount, canary } = options;
+
+    const resourceCount = parseInt(count, 10);
+    if (isNaN(resourceCount) || resourceCount <= 0) {
+      console.error(chalk.red("\nError: --count must be a positive number\n"));
+      process.exit(1);
+    }
+
+    // Parse bucket count if provided
+    const parsedBucketCount = bucketCount ? parseInt(bucketCount, 10) : undefined;
+    if (bucketCount && (isNaN(parsedBucketCount!) || parsedBucketCount! <= 0)) {
+      console.error(chalk.red("\nError: --bucket-count must be a positive number\n"));
+      process.exit(1);
+    }
+
+    // Initialize auth
+    const credentialStore = new FileCredentialStore(credentials);
+    const auth = new ShopifyAuth(credentialStore, { debug });
+
+    // Validate credentials
+    const validateSpinner = ora("Validating credentials...").start();
+
+    try {
+      const validation = await auth.validateCredentials(shop);
+
+      if (!validation.valid) {
+        validateSpinner.fail(chalk.red(`Shop authentication failed`));
+        console.error(chalk.red(`Error: ${validation.error}`));
+        process.exit(1);
+      }
+
+      validateSpinner.succeed(chalk.green("Credentials validated"));
+      console.log(chalk.gray(`Scopes: ${validation.scopes.join(", ")}\n`));
+    } catch (error) {
+      validateSpinner.fail(chalk.red("Credential validation failed"));
+      console.error(error);
+      process.exit(1);
+    }
+
+    // Initialize benchmark components
+    const bulkOps = new BulkOperationManager(auth, undefined, debug, canary);
+    const metricsCollector = new MetricsCollector("./benchmark-results", resourceCount);
+    const benchmarkRunner = new BenchmarkRunner(
+      auth,
+      bulkOps,
+      metricsCollector,
+      debug,
+      canary
+    );
+
+    try {
+      const benchmarkConfig: {
+        shop: string;
+        workload: string;
+        resourceCount: number;
+        bucketCount?: number;
+      } = {
+        shop,
+        workload,
+        resourceCount,
+      };
+
+      // Add bucket count if provided
+      if (parsedBucketCount !== undefined) {
+        benchmarkConfig.bucketCount = parsedBucketCount;
+      }
+
+      const results = await benchmarkRunner.runConcurrencyBenchmark(benchmarkConfig);
+
+      // Display results
+      console.log(chalk.bold.cyan("\n📊 Concurrency Benchmark Results\n"));
+
+      const formatTime = (ms: number) => {
+        const seconds = ms / 1000;
+        const minutes = seconds / 60;
+        if (minutes >= 1) {
+          return `${minutes.toFixed(2)} min`;
+        } else {
+          return `${seconds.toFixed(2)} sec`;
+        }
+      };
+
+      console.log(chalk.bold("5 Concurrent Operations:"));
+      console.log(chalk.gray(`  Total time:        ${formatTime(results.concurrent5.totalTimeMs)}`));
+      console.log(chalk.gray(`  Resources created: ${results.concurrent5.resourcesCreated}`));
+      console.log(chalk.gray(`  Rate:              ${(results.concurrent5.resourcesCreated / (results.concurrent5.totalTimeMs / 1000)).toFixed(2)}/sec`));
+      console.log(chalk.gray(`  Errors:            ${results.concurrent5.errors}\n`));
+
+      console.log(chalk.bold("1 Single Operation:"));
+      console.log(chalk.gray(`  Total time:        ${formatTime(results.single.totalTimeMs)}`));
+      console.log(chalk.gray(`  Resources created: ${results.single.resourcesCreated}`));
+      console.log(chalk.gray(`  Rate:              ${(results.single.resourcesCreated / (results.single.totalTimeMs / 1000)).toFixed(2)}/sec`));
+      console.log(chalk.gray(`  Errors:            ${results.single.errors}\n`));
+
+      const speedup = results.single.totalTimeMs / results.concurrent5.totalTimeMs;
+      const winner = speedup > 1 ? "5 Concurrent" : "1 Single";
+      const percentage = Math.abs((1 - speedup) * 100).toFixed(1);
+
+      console.log(chalk.bold.green(`Winner: ${winner}`));
+      console.log(chalk.gray(`  ${winner} was ${percentage}% ${speedup > 1 ? "faster" : "slower"}\n`));
+
+      console.log(chalk.bold.green("✅ Concurrency benchmark completed!\n"));
+    } catch (error) {
+      console.error(chalk.red("\n❌ Benchmark failed:"));
       console.error(error);
       process.exit(1);
     }
