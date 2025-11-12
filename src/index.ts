@@ -36,12 +36,13 @@ program
   .option("--force-export", "Force fresh export, ignore cache", false)
   .option("--cancel-previous-export", "Cancel any running bulk operation before starting", false)
   .option("--debug", "Enable debug logging", false)
+  .option("--canary", "Force routing to canary environment", false)
   .option(
     "--credentials <path>",
     "Path to credentials file (default: ~/.shopify-store-copy/credentials.json)"
   )
   .action(async (options) => {
-    const { from, to, for: resourcesStr, dryRun, resume, forceExport, cancelPreviousExport, debug, credentials } = options;
+    const { from, to, for: resourcesStr, dryRun, resume, forceExport, cancelPreviousExport, debug, canary, credentials } = options;
 
     // Validate required options
     if (!from || !to || !resourcesStr) {
@@ -63,7 +64,7 @@ program
     // Use env credentials only if explicitly no file exists at default location
     const credentialStore = new FileCredentialStore(credentials);
 
-    const auth = new ShopifyAuth(credentialStore);
+    const auth = new ShopifyAuth(credentialStore, { debug });
 
     // Validate credentials
     const validateSpinner = ora("Validating credentials...").start();
@@ -102,7 +103,7 @@ program
     const exportCache = new ExportCache();
 
     // Initialize core modules
-    const bulkOps = new BulkOperationManager(auth, exportCache, debug);
+    const bulkOps = new BulkOperationManager(auth, exportCache, debug, canary);
     const idMapper = await IDMapper.create(from, to);
     const schemaIntrospector = new SchemaIntrospector();
     const transformer = new ResourceTransformer(idMapper, schemaIntrospector);

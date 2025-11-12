@@ -1,6 +1,10 @@
-# Shopify Store Copy Tool
+# Shopify Bulk Operations Tools
 
-A TypeScript CLI tool for copying data between Shopify shops using bulk operations. Built with type safety, streaming architecture, and proper dependency resolution.
+A TypeScript toolkit for Shopify bulk operations, featuring:
+1. **Store Copy Tool** - Copy data between Shopify shops
+2. **Performance Benchmark** - Compare Bulk Operations vs Synchronous API performance
+
+Built with type safety, streaming architecture, and proper dependency resolution.
 
 ## Features
 
@@ -15,6 +19,9 @@ A TypeScript CLI tool for copying data between Shopify shops using bulk operatio
 - ✅ **Validated GraphQL**: All queries validated against Shopify Admin API schema
 - ✅ **Debug Mode**: Detailed troubleshooting output with `--debug` flag
 - ✅ **Operation Management**: Cancel running bulk operations before starting new ones
+- ✅ **Canary Routing**: Test against canary environment with `--canary` flag
+- ✅ **Bucket Count Override**: Configure parallel processing buckets with `--bucket-count`
+- ✅ **Concurrency Benchmarking**: Compare performance of concurrent vs single bulk operations
 
 ## Supported Resources
 
@@ -23,6 +30,11 @@ A TypeScript CLI tool for copying data between Shopify shops using bulk operatio
 - **Orders** 🚧 (read-only, reference)
 - **Discounts** 🚧 (planned)
 - **Content** 🚧 (pages, blogs, metaobjects)
+
+## Quick Links
+
+- **[Store Copy Tool](#store-copy-tool)** - Copy data between shops
+- **[Performance Benchmark](#performance-benchmark)** - Compare API methods and concurrency
 
 ## Installation
 
@@ -60,53 +72,132 @@ Create `~/.shopify-store-copy/credentials.json`:
 }
 ```
 
-## Usage
+## Store Copy Tool
+
+Copy data between Shopify shops using bulk operations for efficient large-scale migrations.
 
 ### Basic Usage
 
 ```bash
 # Copy products from one shop to another
-./dist/index.js --from source-shop.myshopify.com --to dest-shop.myshopify.com --for products
+npm start -- --from source-shop.myshopify.com --to dest-shop.myshopify.com --for products
 
 # Copy customers
-./dist/index.js --from source-shop.myshopify.com --to dest-shop.myshopify.com --for customers
+npm start -- --from source-shop.myshopify.com --to dest-shop.myshopify.com --for customers
 
 # Dry run (validate without executing)
-./dist/index.js --from source-shop.myshopify.com --to dest-shop.myshopify.com --for products --dry-run
+npm start -- --from source-shop.myshopify.com --to dest-shop.myshopify.com --for products --dry-run
 
 # Copy multiple resource types
-./dist/index.js --from source-shop.myshopify.com --to dest-shop.myshopify.com --for products,customers
+npm start -- --from source-shop.myshopify.com --to dest-shop.myshopify.com --for products,customers
 ```
 
 ### Advanced Features
 
 ```bash
 # Resume from cached export (skip re-export, saves hours)
-./dist/index.js --from shop-a --to shop-b --for products --resume
+npm start -- --from shop-a --to shop-b --for products --resume
 
 # Force fresh export (ignore cache)
-./dist/index.js --from shop-a --to shop-b --for products --force-export
+npm start -- --from shop-a --to shop-b --for products --force-export
 
 # Cancel any running bulk operations first
-./dist/index.js --from shop-a --to shop-b --for products --cancel-previous-export
+npm start -- --from shop-a --to shop-b --for products --cancel-previous-export
+
+# Test against canary environment
+npm start -- --from shop-a --to shop-b --for products --canary
 
 # Enable debug logging for troubleshooting
-./dist/index.js --from shop-a --to shop-b --for products --debug
+npm start -- --from shop-a --to shop-b --for products --debug
 
 # List all cached exports
-./dist/index.js list-exports
-./dist/index.js list-exports --shop source-shop.myshopify.com
+npm start -- list-exports
+npm start -- list-exports --shop source-shop.myshopify.com
 ```
 
-### Using npm scripts
+### Available Commands
 
+**Main Command**
 ```bash
-# Development mode (with tsx)
-npm run dev -- --from shop-a --to shop-b --for products
-
-# Production mode
-npm start -- --from shop-a --to shop-b --for products --resume
+npm start -- --from <source-shop> --to <dest-shop> --for <resources> [options]
 ```
+
+Options:
+- `--from <shop>` - Source shop domain (required)
+- `--to <shop>` - Destination shop domain (required)
+- `--for <resources>` - Comma-separated resource types: products, customers, orders (required)
+- `--dry-run` - Validate without executing (default: false)
+- `--resume` - Use cached export if available (default: false)
+- `--force-export` - Force fresh export, ignore cache (default: false)
+- `--cancel-previous-export` - Cancel running operations before starting (default: false)
+- `--canary` - Route requests to canary environment (default: false)
+- `--debug` - Enable debug logging (default: false)
+- `--credentials <path>` - Custom credentials file path
+
+**List Exports Command**
+```bash
+npm start -- list-exports [--shop <shop>]
+```
+
+Lists all cached export operations, optionally filtered by shop domain.
+
+## Performance Benchmark
+
+Compare the performance of Bulk Operations API vs Synchronous API for various workloads.
+
+### Benchmark Commands
+
+**Compare Bulk vs Sync**
+```bash
+npm run benchmark -- run --shop test-shop.myshopify.com --workload products --count 100
+```
+
+Options:
+- `--shop <shop>` - Test shop domain (required)
+- `--workload <type>` - Workload type: products, customers, orders, metaobjects (default: products)
+- `--count <number>` - Number of resources to create per method (default: 100)
+- `--methods <methods>` - Methods to test: sync, bulk, or both (default: both)
+- `--output <path>` - Output directory for results (default: ./benchmark-results)
+- `--bucket-count <number>` - Bucket count for bulk operations (experimental)
+- `--canary` - Route to canary environment (default: false)
+- `--debug` - Enable debug logging (default: false)
+- `--credentials <path>` - Custom credentials file path
+
+**Concurrency Benchmark**
+```bash
+npm run benchmark -- concurrency --shop test-shop.myshopify.com --count 1000
+```
+
+Compares 5 concurrent bulk operations vs 1 single operation to measure parallelization benefits.
+
+Options:
+- `--shop <shop>` - Test shop domain (required)
+- `--workload <type>` - Workload type (default: products)
+- `--count <number>` - Number of resources to create per test (default: 1000)
+- `--bucket-count <number>` - Bucket count for bulk operations (experimental)
+- `--canary` - Route to canary environment (default: false)
+- `--debug` - Enable debug logging (default: false)
+- `--credentials <path>` - Custom credentials file path
+
+**List Running Operations**
+```bash
+npm run benchmark -- list-running --shop test-shop.myshopify.com
+```
+
+Lists all currently running bulk operations for a shop.
+
+Options:
+- `--shop <shop>` - Shop domain (required)
+- `--canary` - Route to canary environment (default: false)
+- `--debug` - Enable debug logging (default: false)
+- `--credentials <path>` - Custom credentials file path
+
+### Benchmark Output
+
+The benchmark tool generates:
+- `benchmark-results/metrics.json` - Raw performance data
+- `benchmark-results/comparison.png` - Visual performance chart
+- Console output with timing, throughput, and winner analysis
 
 ## Architecture
 
@@ -116,16 +207,24 @@ npm start -- --from shop-a --to shop-b --for products --resume
 src/
 ├── types/           # TypeScript type definitions with discriminated unions
 ├── lib/             # Core functionality
-│   ├── auth.ts                  # Multi-shop authentication with SessionStorage
+│   ├── auth.ts                  # Multi-shop authentication with canary routing support
 │   ├── bulk-operations.ts       # Bulk query/mutation orchestration + caching
+│   ├── bulk-queue-manager.ts    # Concurrent bulk operation queue with chunking
 │   ├── export-cache.ts          # Export result caching with validation
 │   ├── schema-introspector.ts   # Dependency graph & field analysis
 │   ├── id-mapper.ts             # Source → destination ID translation (per shop pair)
-│   └── transformer.ts           # Query → mutation transformation pipeline
+│   ├── transformer.ts           # Query → mutation transformation pipeline
+│   ├── rate-limiter.ts          # Rate limiting for synchronous API calls
+│   ├── benchmark-runner.ts      # Orchestrates benchmark execution
+│   └── metrics-collector.ts     # Collects and visualizes benchmark metrics
 ├── resources/       # Resource-specific handlers
 │   ├── products.ts  # Products export/transform/import workflow
 │   └── customers.ts # Customers export/transform/import workflow
-└── index.ts        # CLI entry point
+├── workloads/       # Benchmark workload generators
+│   ├── product-workload.ts      # Product creation workload
+│   └── customer-workload.ts     # Customer creation workload
+├── index.ts         # Store copy CLI entry point
+└── benchmark.ts     # Benchmark CLI entry point
 ```
 
 ### Data Flow
@@ -239,10 +338,10 @@ for await (const line of streamJSONL(url)) {
 
 ## Limitations
 
-- Maximum JSONL file size: 20MB (Shopify limit)
-- Bulk operations timeout: 24 hours for mutations, 10 days for queries
-- One bulk operation of each type (query/mutation) per shop at a time
-- Orders are read-only (cannot be bulk imported)
+- **JSONL file size**: ~100MB target for optimal performance (Shopify supports larger)
+- **Bulk operations timeout**: 24 hours for mutations, 10 days for queries
+- **Concurrency limit**: Maximum 5 concurrent bulk operations per shop
+- **Orders**: Read-only, cannot be bulk imported (API limitation)
 
 ## Troubleshooting
 
@@ -287,6 +386,11 @@ This is a production-ready foundation with:
 - ✅ Type-safe implementation
 - ✅ Memory-efficient streaming
 - ✅ Comprehensive error handling
+- ✅ Canary routing support for testing experimental features
+- ✅ Bucket count override for parallel processing tuning
+- ✅ Concurrency benchmarking (5 concurrent vs 1 single operation)
+- ✅ Performance comparison (Bulk vs Sync API)
+- ✅ Concurrent bulk operation queue manager with chunking
 
 Remaining work:
 - Orders, discounts, content resource handlers

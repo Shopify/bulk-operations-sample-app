@@ -5,13 +5,16 @@
   "type": "module",
   "main": "dist/index.js",
   "bin": {
-    "store-copy": "./dist/index.js"
+    "store-copy": "./dist/index.js",
+    "shopify-benchmark": "./dist/benchmark.js"
   },
   "scripts": {
     "build": "tsc",
     "dev": "tsx src/index.ts",
+    "dev:benchmark": "tsx src/benchmark.ts",
     "typecheck": "tsc --noEmit",
-    "start": "node dist/index.js"
+    "start": "node dist/index.js",
+    "benchmark": "node dist/benchmark.js"
   },
   "keywords": [
     "shopify",
@@ -23,10 +26,12 @@
   "license": "MIT",
   "dependencies": {
     "@shopify/shopify-api": "^11.7.0",
-    "zod": "^3.24.1",
+    "chalk": "^5.4.1",
+    "chart.js": "^4.5.1",
+    "chartjs-node-canvas": "^5.0.0",
     "commander": "^12.1.0",
     "ora": "^8.1.1",
-    "chalk": "^5.4.1"
+    "zod": "^3.24.1"
   },
   "devDependencies": {
     "@types/node": "^22.10.5",
