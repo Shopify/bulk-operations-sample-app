@@ -229,6 +229,11 @@ export class ShopifyAuth {
           ? { variables, headers }
           : { headers };
 
+        // Always log headers when extra headers are provided (for debugging bucket count)
+        if (extraHeaders && Object.keys(extraHeaders).length > 0) {
+          console.log('✓ GraphQL mutation headers:', JSON.stringify(headers, null, 2));
+        }
+
         if (debug) {
           console.log('\n🔍 Debug: GraphQL Mutation Request');
           console.log('  Headers:', JSON.stringify(headers, null, 2));

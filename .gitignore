@@ -40,3 +40,4 @@ tmp/
 # Test coverage
 coverage/
 .nyc_output/
+benchmark-results

@@ -24,6 +24,8 @@ export interface QueuedOperation {
   operationId: string;
   status: "queued" | "running" | "completed" | "failed";
   objectCount: number;
+  startTime?: number;
+  endTime?: number;
   error?: string;
 }
 
@@ -168,6 +170,7 @@ export class BulkQueueManager {
     const extraHeaders: Record<string, string> = {};
     if (this.config.bucketCount) {
       extraHeaders["X-Bulk-Mutation-Bucket-Count"] = String(this.config.bucketCount);
+      console.log(`✓ Setting X-Bulk-Mutation-Bucket-Count header: ${this.config.bucketCount}`);
     }
 
     type BulkOperationRunResult = {
@@ -189,12 +192,15 @@ export class BulkQueueManager {
       throw new Error("Bulk operation did not return an ID");
     }
 
+    console.log(`✓ Bulk operation started: ${operationId} (chunk ${chunk.index + 1})`);
+
     // Track this operation
     this.operations.set(operationId, {
       chunkIndex: chunk.index,
       operationId,
       status: "running",
       objectCount: 0,
+      startTime: Date.now(),
     });
 
     // Initialize in shared state
@@ -219,7 +225,8 @@ export class BulkQueueManager {
    */
   async processChunks(
     chunks: BulkChunk[],
-    mutation: string
+    mutation: string,
+    onEnqueueComplete?: () => void
   ): Promise<QueuedOperation[]> {
     let enqueuingComplete = false;
 
@@ -282,9 +289,15 @@ export class BulkQueueManager {
               current.status === "CANCELED"
             ) {
               op.status = current.status === "COMPLETED" ? "completed" : "failed";
+              op.endTime = Date.now();
+
               if (current.status !== "COMPLETED") {
                 op.error = current.errorCode || current.status;
               }
+
+              // Calculate duration
+              const durationMs = op.startTime ? op.endTime - op.startTime : 0;
+              const durationSec = (durationMs / 1000).toFixed(2);
 
               // Update shared state with final status
               if (this.sharedState) {
@@ -295,11 +308,10 @@ export class BulkQueueManager {
                 });
               }
 
-              if (this.debug) {
-                console.log(
-                  `Chunk ${op.chunkIndex + 1} ${current.status}: ${op.objectCount} items`
-                );
-              }
+              // Always log completion with timing
+              console.log(
+                `✓ Chunk ${op.chunkIndex + 1} ${current.status}: ${op.objectCount} items (${durationSec}s)`
+              );
             }
           } catch (error) {
             if (this.debug) {
@@ -315,6 +327,11 @@ export class BulkQueueManager {
       await this.enqueueChunk(chunk, mutation);
     }
     enqueuingComplete = true;
+
+    // Notify that enqueueing is complete (spinner can start now)
+    if (onEnqueueComplete) {
+      onEnqueueComplete();
+    }
 
     // Wait for polling to complete
     await pollingPromise;

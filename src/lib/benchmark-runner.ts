@@ -170,10 +170,11 @@ export class BenchmarkRunner {
     try {
       // If both enabled, run bulk first (completely), then sync
       if (enableBulk && enableSync) {
-        // Run bulk operations first
-        spinner.start();
-        updateInterval = setInterval(updateSpinner, 250);
-        await this.runBulkOperations(shop, workloadGen, sharedState, bucketCount);
+        // Run bulk operations first (spinner starts after enqueue)
+        await this.runBulkOperations(shop, workloadGen, sharedState, bucketCount, () => {
+          spinner.start();
+          updateInterval = setInterval(updateSpinner, 250);
+        });
 
         // Bulk complete, now run sync
         if (updateInterval) clearInterval(updateInterval);
@@ -187,10 +188,11 @@ export class BenchmarkRunner {
         updateInterval = setInterval(updateSpinner, 250);
         await this.runSyncBenchmark(shop, workloadGen, sharedState);
       } else if (enableBulk) {
-        // Only bulk
-        spinner.start();
-        updateInterval = setInterval(updateSpinner, 250);
-        await this.runBulkOperations(shop, workloadGen, sharedState, bucketCount);
+        // Only bulk (spinner starts after enqueue)
+        await this.runBulkOperations(shop, workloadGen, sharedState, bucketCount, () => {
+          spinner.start();
+          updateInterval = setInterval(updateSpinner, 250);
+        });
       } else if (enableSync) {
         // Only sync
         sharedState.mode = "sync";
@@ -463,7 +465,8 @@ export class BenchmarkRunner {
     shop: string,
     workload: ProductWorkload,
     sharedState: SharedBenchmarkState,
-    bucketCount?: number
+    bucketCount?: number,
+    onEnqueueComplete?: () => void
   ): Promise<void> {
     sharedState.bulkStatus = "preparing";
 
@@ -523,7 +526,7 @@ export class BenchmarkRunner {
       }
     `;
 
-    const operations = await queueManager.processChunks(chunks, mutation);
+    const operations = await queueManager.processChunks(chunks, mutation, onEnqueueComplete);
 
     // Check for failures
     const summary = queueManager.getSummary();
@@ -677,7 +680,7 @@ export class BenchmarkRunner {
       `Split into ${chunks.length} chunks (${(inputSizeBytes / (1024 * 1024)).toFixed(2)} MB total, max ${maxConcurrent} concurrent)`
     );
 
-    const spinner = ora("Starting bulk operations...").start();
+    const spinner = ora("Starting bulk operations...");
     const updateSpinner = () => {
       const elapsed = Date.now() - sharedState.startTime;
       const elapsedSec = Math.floor(elapsed / 1000);
@@ -688,7 +691,7 @@ export class BenchmarkRunner {
       spinner.text = `Running: ${running}/${maxConcurrent} | Completed: ${completed}/${chunks.length} | Created: ${sharedState.bulkCreated}/${resourceCount} | [${elapsedSec}s]`;
     };
 
-    const updateInterval = setInterval(updateSpinner, 250);
+    let updateInterval: NodeJS.Timeout | undefined;
     const startTime = Date.now();
 
     const mutation = `
@@ -701,8 +704,14 @@ export class BenchmarkRunner {
     `;
 
     try {
-      await queueManager.processChunks(chunks, mutation);
-      clearInterval(updateInterval);
+      await queueManager.processChunks(chunks, mutation, () => {
+        // Start spinner after all operations are enqueued
+        spinner.start();
+        updateInterval = setInterval(updateSpinner, 250);
+      });
+      if (updateInterval) {
+        clearInterval(updateInterval);
+      }
 
       const totalTimeMs = Date.now() - startTime;
       const summary = queueManager.getSummary();
@@ -719,7 +728,9 @@ export class BenchmarkRunner {
         errors: summary.failed,
       };
     } catch (error) {
-      clearInterval(updateInterval);
+      if (updateInterval) {
+        clearInterval(updateInterval);
+      }
       spinner.fail(chalk.red("❌ Bulk operations failed"));
       throw error;
     }
