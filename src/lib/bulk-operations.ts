@@ -6,10 +6,8 @@ import type {
   BulkOperation,
   BulkOperationResult,
   BulkOperationStatus,
-  ResourceType,
 } from "../types/index.js";
 import type { ShopifyAuth } from "./auth.js";
-import type { ExportCache } from "./export-cache.js";
 import { writeFile, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,7 +19,6 @@ import { randomBytes } from "node:crypto";
 export class BulkOperationManager {
   constructor(
     private readonly auth: ShopifyAuth,
-    private readonly exportCache?: ExportCache,
     private readonly debug: boolean = false,
     private readonly forceCanary: boolean = false
   ) {}
@@ -230,47 +227,11 @@ export class BulkOperationManager {
     shop: string,
     query: string,
     options?: {
-      resourceType?: ResourceType;
       groupObjects?: boolean;
       pollInterval?: number;
       onProgress?: (operation: BulkOperation) => void;
-      useCache?: boolean; // Default: false (explicit opt-in)
-      forceExport?: boolean; // Force fresh export, ignore cache
     }
   ): Promise<BulkOperationResult<AsyncIterable<Record<string, unknown>>>> {
-    const useCache = options?.useCache ?? false;
-    const forceExport = options?.forceExport ?? false;
-
-    // Check cache if enabled and not forcing export
-    if (useCache && !forceExport && options?.resourceType && this.exportCache) {
-      const cached = await this.exportCache.getLatest(shop, options.resourceType);
-
-      if (cached) {
-        const validation = this.exportCache.validate(cached, shop, options.resourceType);
-
-        if (validation.valid) {
-          const age = Math.floor(
-            (Date.now() - new Date(cached.exportedAt).getTime()) / (60 * 1000)
-          );
-          console.log(`\n✓ Found cached export from ${shop}`);
-          console.log(`  Resource: ${options.resourceType}`);
-          console.log(`  Exported: ${cached.exportedAt} (${age} minutes ago)`);
-          console.log(`  Objects: ${cached.objectCount} ${options.resourceType}`);
-          console.log(`\n⏭️  Skipping export, using cached data...\n`);
-
-          // Return cached data as async iterable
-          return {
-            success: true,
-            data: this.exportCache.stream(cached),
-            url: cached.jsonlPath,
-          };
-        } else {
-          console.log(`ℹ️  Cached export found but invalid: ${validation.reason}`);
-          console.log(`   Starting fresh export...\n`);
-        }
-      }
-    }
-
     const client = await this.auth.getGraphQLClient(shop, this.forceCanary);
 
     // Start the bulk operation
@@ -394,19 +355,6 @@ export class BulkOperationManager {
           };
         }
 
-        // Save to cache if enabled
-        if (this.exportCache && options?.resourceType) {
-          try {
-            await this.exportCache.save(shop, options.resourceType, finalOperation.url, {
-              operationId: finalOperation.id,
-              objectCount: Number(finalOperation.objectCount) || 0,
-            });
-          } catch (error) {
-            console.warn(`⚠️  Failed to cache export: ${error}`);
-            // Don't fail the operation if caching fails
-          }
-        }
-
         const data = this.streamJSONL(finalOperation.url);
         return {
           success: true,
@@ -451,19 +399,6 @@ export class BulkOperationManager {
         success: false,
         error: "Bulk operation completed but no URL was provided",
       };
-    }
-
-    // Save to cache if enabled
-    if (this.exportCache && options?.resourceType) {
-      try {
-        await this.exportCache.save(shop, options.resourceType, finalOperation.url, {
-          operationId: finalOperation.id,
-          objectCount: Number(finalOperation.objectCount) || 0,
-        });
-      } catch (error) {
-        console.warn(`⚠️  Failed to cache export: ${error}`);
-        // Don't fail the operation if caching fails
-      }
     }
 
     // Return async iterable for streaming JSONL

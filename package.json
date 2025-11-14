@@ -1,26 +1,25 @@
 {
-  "name": "shopify-bulk-operations-toolkit",
+  "name": "shopify-bulk-operations-benchmark",
   "version": "1.0.0",
-  "description": "Shopify Bulk Operations toolkit with store copy and performance benchmarking tools",
+  "description": "Performance benchmarking tool for Shopify Bulk Operations API vs Synchronous API",
   "type": "module",
-  "main": "dist/index.js",
+  "main": "dist/benchmark.js",
   "bin": {
-    "shopify-bulk-copy": "./dist/index.js",
-    "shopify-bulk-benchmark": "./dist/benchmark.js"
+    "shopify-benchmark": "./dist/benchmark.js"
   },
   "scripts": {
     "build": "tsc",
-    "dev": "tsx src/index.ts",
-    "dev:benchmark": "tsx src/benchmark.ts",
+    "dev": "tsx src/benchmark.ts",
     "typecheck": "tsc --noEmit",
-    "start": "node dist/index.js",
+    "start": "node dist/benchmark.js",
     "benchmark": "node dist/benchmark.js"
   },
   "keywords": [
     "shopify",
     "bulk-operations",
-    "data-migration",
-    "cli"
+    "benchmark",
+    "performance",
+    "api-testing"
   ],
   "author": "",
   "license": "MIT",

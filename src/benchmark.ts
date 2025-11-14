@@ -144,7 +144,7 @@ program
     }
 
     // Initialize benchmark components
-    const bulkOps = new BulkOperationManager(auth, undefined, debug, canary);
+    const bulkOps = new BulkOperationManager(auth, debug, canary);
     const metricsCollector = new MetricsCollector(output, resourceCount);
     const benchmarkRunner = new BenchmarkRunner(
       auth,
@@ -251,7 +251,7 @@ program
     const auth = new ShopifyAuth(credentialStore, { debug });
 
     // Initialize bulk ops manager
-    const bulkOps = new BulkOperationManager(auth, undefined, debug, canary);
+    const bulkOps = new BulkOperationManager(auth, debug, canary);
 
     try {
       const running = await bulkOps.getRunningBulkOperations(shop);
@@ -346,7 +346,7 @@ program
     }
 
     // Initialize benchmark components
-    const bulkOps = new BulkOperationManager(auth, undefined, debug, canary);
+    const bulkOps = new BulkOperationManager(auth, debug, canary);
     const metricsCollector = new MetricsCollector("./benchmark-results", resourceCount);
     const benchmarkRunner = new BenchmarkRunner(
       auth,

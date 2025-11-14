@@ -1,49 +1,50 @@
-# Shopify Bulk Operations Toolkit
+# Shopify Bulk Operations Benchmark
 
-A production-ready TypeScript toolkit for working with Shopify's Bulk Operations API, featuring:
-
-1. **Performance Benchmark Tool** - Compare Bulk Operations vs Synchronous API performance with real workloads
-2. **Store Copy Tool** - Copy data between Shopify shops using bulk operations
-
-Built with type safety, streaming architecture, and memory-efficient JSONL processing.
+A production-ready TypeScript benchmarking tool for comparing Shopify's **Bulk Operations API** vs **Synchronous API** performance with real workloads.
 
 ## Features
 
-- ✅ **Bulk Operations**: Uses Shopify's bulkOperationRunQuery and bulkOperationRunMutation for efficient large-dataset handling
-- ✅ **Streaming Architecture**: Memory-efficient JSONL processing with async iterables
-- ✅ **Export Caching**: Save hours on re-runs by reusing cached exports with validation
-- ✅ **Resume Capability**: Skip re-export and continue directly to import with `--resume`
-- ✅ **ID Translation**: Automatic source → destination ID mapping with referential integrity
-- ✅ **Schema-Driven**: Introspects GraphQL schema for field mapping and dependency resolution
-- ✅ **Type-Safe**: Full TypeScript with strict mode and discriminated unions
-- ✅ **Progress Tracking**: Real-time progress indicators with ora spinners
-- ✅ **Validated GraphQL**: All queries validated against Shopify Admin API schema
-- ✅ **Debug Mode**: Detailed troubleshooting output with `--debug` flag
-- ✅ **Operation Management**: Cancel running bulk operations before starting new ones
-- ✅ **Canary Routing**: Test against canary environment with `--canary` flag
-- ✅ **Bucket Count Override**: Configure parallel processing buckets with `--bucket-count`
-- ✅ **Concurrency Benchmarking**: Compare performance of concurrent vs single bulk operations
+- ✅ **Multiple Mutations**: Test `productCreate` and `metafieldsSet` workloads
+- ✅ **Real Workload Generation**: Creates realistic test data with varied field types
+- ✅ **Bulk vs Sync Comparison**: Side-by-side performance metrics
+- ✅ **Concurrency Testing**: Compare 5 concurrent vs 1 single bulk operation
+- ✅ **Visual Performance Charts**: Automatic Chart.js visualization
+- ✅ **Accurate Resource Counting**: Proper handling of batch operations (25 metafields per operation)
+- ✅ **Intelligent Chunking**: Automatic optimization for 5 concurrent operation slots
+- ✅ **Error Handling**: Comprehensive validation with ID verification
+- ✅ **Canary Routing**: Test experimental Shopify features
+- ✅ **Type-Safe**: Strict TypeScript with full type coverage
 
-## Supported Resources
-
-- **Products** ✅ (with variants, images, metafields, collections)
-- **Customers** ✅ (with contact info, tags, and metadata)
-- **Orders** 🚧 (read-only, reference)
-- **Discounts** 🚧 (planned)
-- **Content** 🚧 (pages, blogs, metaobjects)
-
-## Quick Links
-
-- **[Performance Benchmark Tool](#performance-benchmark-tool)** - Compare API performance with real workloads
-- **[Store Copy Tool](#store-copy-tool)** - Copy data between shops
-
-## Installation
+## Quick Start
 
 ```bash
 # Install dependencies
 npm install
 
 # Build TypeScript
+npm run build
+
+# Run a benchmark
+npm run benchmark -- run \
+  --shop test-shop.myshopify.com \
+  --mutation metafieldsSet \
+  --count 1000
+```
+
+## Installation
+
+### Prerequisites
+- Node.js 20+ installed
+- Shopify shop with Admin API access
+- Admin API access token with required scopes
+
+### Setup
+
+```bash
+# Clone and install
+git clone <repo-url>
+cd bulk-operations-sample-app
+npm install
 npm run build
 ```
 
@@ -62,352 +63,258 @@ Create `~/.shopify-bulk-operations/credentials.json`:
 
 ```json
 {
-  "source-shop.myshopify.com": {
-    "shop": "source-shop.myshopify.com",
+  "test-shop.myshopify.com": {
+    "shop": "test-shop.myshopify.com",
     "accessToken": "shpat_xxxxx"
-  },
-  "dest-shop.myshopify.com": {
-    "shop": "dest-shop.myshopify.com",
-    "accessToken": "shpat_yyyyy"
   }
 }
 ```
 
-## Store Copy Tool
+## Usage
 
-Copy data between Shopify shops using bulk operations for efficient large-scale migrations.
+### Compare Bulk vs Sync APIs
 
-### Basic Usage
-
-```bash
-# Copy products from one shop to another
-npm start -- --from source-shop.myshopify.com --to dest-shop.myshopify.com --for products
-
-# Copy customers
-npm start -- --from source-shop.myshopify.com --to dest-shop.myshopify.com --for customers
-
-# Dry run (validate without executing)
-npm start -- --from source-shop.myshopify.com --to dest-shop.myshopify.com --for products --dry-run
-
-# Copy multiple resource types
-npm start -- --from source-shop.myshopify.com --to dest-shop.myshopify.com --for products,customers
-```
-
-### Advanced Features
+Test different mutation types to understand performance characteristics:
 
 ```bash
-# Resume from cached export (skip re-export, saves hours)
-npm start -- --from shop-a --to shop-b --for products --resume
+# Test productCreate (creates full product resources)
+npm run benchmark -- run \
+  --shop test-shop.myshopify.com \
+  --mutation productCreate \
+  --count 1000
 
-# Force fresh export (ignore cache)
-npm start -- --from shop-a --to shop-b --for products --force-export
+# Test metafieldsSet (creates metafields, 25 per operation)
+npm run benchmark -- run \
+  --shop test-shop.myshopify.com \
+  --mutation metafieldsSet \
+  --count 1000
 
-# Cancel any running bulk operations first
-npm start -- --from shop-a --to shop-b --for products --cancel-previous-export
-
-# Test against canary environment
-npm start -- --from shop-a --to shop-b --for products --canary
-
-# Enable debug logging for troubleshooting
-npm start -- --from shop-a --to shop-b --for products --debug
-
-# List all cached exports
-npm start -- list-exports
-npm start -- list-exports --shop source-shop.myshopify.com
-```
-
-### Available Commands
-
-**Main Command**
-```bash
-npm start -- --from <source-shop> --to <dest-shop> --for <resources> [options]
-```
-
-Options:
-- `--from <shop>` - Source shop domain (required)
-- `--to <shop>` - Destination shop domain (required)
-- `--for <resources>` - Comma-separated resource types: products, customers, orders (required)
-- `--dry-run` - Validate without executing (default: false)
-- `--resume` - Use cached export if available (default: false)
-- `--force-export` - Force fresh export, ignore cache (default: false)
-- `--cancel-previous-export` - Cancel running operations before starting (default: false)
-- `--canary` - Route requests to canary environment (default: false)
-- `--debug` - Enable debug logging (default: false)
-- `--credentials <path>` - Custom credentials file path
-
-**List Exports Command**
-```bash
-npm start -- list-exports [--shop <shop>]
-```
-
-Lists all cached export operations, optionally filtered by shop domain.
-
-## Performance Benchmark Tool
-
-A comprehensive benchmarking tool for comparing Shopify API performance across different methods and workloads. Supports both **productCreate** and **metafieldsSet** mutations with real workload generation.
-
-### What It Does
-
-- **Compares API Methods**: Bulk Operations vs Synchronous API with real-world workloads
-- **Tests Concurrency**: Measures parallelization benefits of 5 concurrent vs 1 single bulk operation
-- **Multiple Mutations**: Supports `productCreate` and `metafieldsSet` workloads
-- **Visual Output**: Generates performance charts and detailed metrics
-- **Production Testing**: Canary routing and bucket count configuration for testing experimental features
-
-### Benchmark Commands
-
-#### Compare Bulk vs Sync APIs
-
-```bash
-# Test productCreate mutation (creates 1000 products)
-npm run benchmark -- run --shop test-shop.myshopify.com --mutation productCreate --count 1000
-
-# Test metafieldsSet mutation (creates 1000 metafields, 25 per operation)
-npm run benchmark -- run --shop test-shop.myshopify.com --mutation metafieldsSet --count 1000
+# Test only one method
+npm run benchmark -- run \
+  --shop test-shop.myshopify.com \
+  --mutation metafieldsSet \
+  --count 1000 \
+  --methods bulk
 ```
 
 **Options:**
 - `--shop <shop>` - Test shop domain (required)
-- `--mutation <type>` - Mutation type: `productCreate` or `metafieldsSet` (default: productCreate)
-- `--count <number>` - Number of resources to create per method (default: 100)
-- `--methods <methods>` - Methods to test: `sync`, `bulk`, or `both` (default: both)
-- `--output <path>` - Output directory for results (default: ./benchmark-results)
-- `--bucket-count <number>` - Bucket count for bulk operations (experimental, for Shopify staff)
-- `--canary` - Route to canary environment (default: false)
-- `--debug` - Enable debug logging (default: false)
-- `--credentials <path>` - Custom credentials file path
-
-#### Concurrency Benchmark
-
-```bash
-# Compare 5 concurrent vs 1 single bulk operation
-npm run benchmark -- concurrency --shop test-shop.myshopify.com --count 1000
-```
-
-Measures the performance improvement from running 5 concurrent bulk operations vs a single operation.
-
-**Options:**
-- `--shop <shop>` - Test shop domain (required)
-- `--mutation <type>` - Mutation type: `productCreate` or `metafieldsSet` (default: productCreate)
-- `--count <number>` - Number of resources to create per test (default: 1000)
+- `--mutation <type>` - `productCreate` or `metafieldsSet` (default: productCreate)
+- `--count <number>` - Resources to create per method (default: 100)
+- `--methods <methods>` - `sync`, `bulk`, or `both` (default: both)
+- `--output <path>` - Output directory (default: ./benchmark-results)
 - `--bucket-count <number>` - Bucket count for bulk operations (experimental)
-- `--canary` - Route to canary environment (default: false)
-- `--debug` - Enable debug logging (default: false)
+- `--canary` - Route to canary environment
+- `--debug` - Enable debug logging
 - `--credentials <path>` - Custom credentials file path
 
-#### List Running Operations
+### Concurrency Benchmark
+
+Compare 5 concurrent bulk operations vs 1 single operation:
 
 ```bash
-# Show all running bulk operations for a shop
-npm run benchmark -- list-running --shop test-shop.myshopify.com
+npm run benchmark -- concurrency \
+  --shop test-shop.myshopify.com \
+  --count 1000
 ```
-
-Lists all currently running bulk operations to avoid concurrency limit conflicts.
 
 **Options:**
-- `--shop <shop>` - Shop domain (required)
-- `--canary` - Route to canary environment (default: false)
-- `--debug` - Enable debug logging (default: false)
-- `--credentials <path>` - Custom credentials file path
+- `--shop <shop>` - Test shop domain (required)
+- `--mutation <type>` - Mutation type (default: productCreate)
+- `--count <number>` - Resources per test (default: 1000)
+- `--bucket-count <number>` - Bucket count (experimental)
+- `--canary` - Route to canary environment
+- `--debug` - Enable debug logging
 
-### Benchmark Output
+### List Running Operations
 
-Each benchmark run generates:
+Show all currently running bulk operations:
 
-1. **Console Output**: Real-time progress with timing and throughput metrics
-2. **metrics.json**: Raw performance data including:
-   - Total time, resources created, errors, throttles
-   - Resources per second for each method
-   - Time-series data points for visualization
-3. **comparison.png**: Performance chart showing resource creation over time for both methods
-
-Example output:
-```
-✓ Sync API benchmark completed!
-  Resources created: 1,000,000
-  Total time: 382.63s
-  Throughput: 2613.52 resources/sec
-
-✓ Bulk Operations benchmark completed!
-  Resources created: 1,000,000
-  Total time: 579.63s
-  Throughput: 1725.23 resources/sec
+```bash
+npm run benchmark -- list-running \
+  --shop test-shop.myshopify.com
 ```
 
-### Understanding MetafieldsSet Benchmarks
+## Output
 
-The `metafieldsSet` mutation batches up to 25 metafields per operation:
-- `--count 1000` creates 1000 metafields across 40 operations (1000 ÷ 25 = 40)
-- Bulk API `objectCount` reports JSONL lines processed (40), but metrics show actual metafields (1000)
-- Each operation creates varied metafield types: text, numbers, dates, JSON, ratings, money fields
+### Console
 
-### Chunking Strategy
+```
+⚡ Shopify API Performance Benchmark
 
-For bulk operations, the tool automatically optimizes chunking:
-- **Small datasets** (<100MB): Split into 5 chunks to maximize concurrency
-- **Large datasets** (>100MB): Split into multiples of 5 chunks (e.g., 700MB → 10 chunks: 5×100MB + 5×40MB)
-- Ensures all 5 concurrent operation slots are fully utilized
+Configuration:
+  Shop:     test-shop.myshopify.com
+  Mutation: metafieldsSet
+  Count:    1,000 resources per method
+  Methods:  Sync + Bulk
+  Output:   ./benchmark-results
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+📊 Sync API Benchmark
+✓ Created 1,000,000 metafields
+✓ Completed in 382.63s (2613.52 resources/sec)
+  Errors: 1
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+📊 Bulk Operations Benchmark
+✓ Created 1,000,000 metafields
+✓ Completed in 579.63s (1725.23 resources/sec)
+  Errors: 0
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+🏆 Winner: Sync API
+  34% faster than Bulk Operations
+```
+
+### Generated Files
+
+**`benchmark-results/metrics.json`** - Raw performance data:
+```json
+{
+  "sync": {
+    "totalTimeMs": 382625,
+    "resourcesCreated": 1000000,
+    "resourcesPerSecond": 2613.52,
+    "errors": 1,
+    "throttles": 239,
+    "dataPoints": [...]
+  },
+  "bulk": {
+    "totalTimeMs": 579633,
+    "resourcesCreated": 1000000,
+    "resourcesPerSecond": 1725.23,
+    "errors": 0,
+    "dataPoints": [...]
+  }
+}
+```
+
+**`benchmark-results/comparison.png`** - Visual performance chart showing resource creation over time
+
+## Supported Mutations
+
+### productCreate
+Creates full product resources with titles, descriptions, and variants.
+- **Count parameter**: Number of products to create
+- **Use case**: Testing product catalog imports
+
+### metafieldsSet
+Creates metafields with up to 25 metafields per operation.
+- **Count parameter**: Number of metafields to create (batched into operations of 25)
+- **Metafield types**: Text, numbers, dates, booleans, JSON, ratings, money
+- **Use case**: Testing high-throughput metafield operations
+
+**Example**: `--count 1000` with metafieldsSet creates:
+- 1000 total metafields
+- 40 operations (1000 ÷ 25 = 40)
+- Bulk API reports 40 JSONL lines processed, tool reports 1000 metafields created
+
+## How It Works
+
+### Synchronous API
+- Sequential execution with adaptive rate limiting
+- Token bucket rate limiter (2000 cost, 100/sec restore)
+- Automatically backs off when throttled
+- Verifies each response has no errors and includes IDs
+- Best for: Real-time operations, immediate feedback
+
+### Bulk Operations API
+- Asynchronous, dataset-level operations
+- 5 concurrent operations maximum (Shopify limit)
+- JSONL-based batch processing
+- Poll-based status monitoring (every 5 seconds)
+- Intelligent chunking:
+  - **Small datasets** (<100MB): 5 chunks to maximize parallelism
+  - **Large datasets** (>100MB): Multiples of 5 chunks (e.g., 700MB → 10 chunks: 5×100MB + 5×40MB)
+- Best for: Large-scale imports, bulk data operations
 
 ## Architecture
 
-### Core Modules
-
 ```
 src/
-├── types/           # TypeScript type definitions with discriminated unions
-├── lib/             # Core functionality
-│   ├── auth.ts                  # Multi-shop authentication with canary routing support
-│   ├── bulk-operations.ts       # Bulk query/mutation orchestration + caching
-│   ├── bulk-queue-manager.ts    # Concurrent bulk operation queue with chunking
-│   ├── export-cache.ts          # Export result caching with validation
-│   ├── schema-introspector.ts   # Dependency graph & field analysis
-│   ├── id-mapper.ts             # Source → destination ID translation (per shop pair)
-│   ├── transformer.ts           # Query → mutation transformation pipeline
-│   ├── rate-limiter.ts          # Rate limiting for synchronous API calls
-│   ├── benchmark-runner.ts      # Orchestrates benchmark execution
-│   └── metrics-collector.ts     # Collects and visualizes benchmark metrics
-├── resources/       # Resource-specific handlers
-│   ├── products.ts  # Products export/transform/import workflow
-│   └── customers.ts # Customers export/transform/import workflow
-├── workloads/       # Benchmark workload generators
-│   ├── product-workload.ts      # Product creation workload (productCreate)
-│   └── metafield-workload.ts    # Metafield creation workload (metafieldsSet)
-├── index.ts         # Store copy CLI entry point
-└── benchmark.ts     # Benchmark CLI entry point
-```
-
-### Data Flow
-
-```
-┌─────────────┐
-│ Source Shop │ ──── bulkOperationRunQuery ────> [JSONL Stream]
-└─────────────┘                                         │
-                                                        ▼
-                                              ┌──────────────────┐
-                                              │  Transformation  │
-                                              │   Pipeline       │
-                                              │                  │
-                                              │ • Flatten edges  │
-                                              │ • Strip read-only│
-                                              │ • Rename fields  │
-                                              │ • Rewrite IDs    │
-                                              └──────────────────┘
-                                                        │
-                                                        ▼
-                                              [Transformed JSONL]
-                                                        │
-                                                        ▼
-┌─────────────┐
-│  Dest Shop  │ <─── bulkOperationRunMutation ─── [Staged Upload]
-└─────────────┘
-```
-
-## Technical Details
-
-### Export Caching
-
-Exports are automatically cached to avoid expensive re-exports:
-
-```typescript
-// Cache structure
-~/.shopify-bulk-operations/
-├── exports/
-│   └── {shop}/
-│       └── {resource}/
-│           └── export-{timestamp}.jsonl
-└── mappings/
-    └── {source-shop}-to-{dest-shop}/
-        └── id-mappings.json
-
-// Validation before cache reuse
-- Shop match: cache.shop === requestedShop
-- Resource match: cache.resourceType === requestedResourceType
-- Age check: cache age < 7 days (configurable)
-- Non-empty: cache.objectCount > 0
-```
-
-### ID Mapping
-
-Source shop global IDs (GIDs) are shop-specific and must be rewritten:
-
-```typescript
-// Source: gid://shopify/Product/123 (source shop)
-// After import: gid://shopify/Product/456 (dest shop)
-// Mapper tracks: 123 → 456 for future references
-
-// Stored per shop pair
-~/.shopify-bulk-operations/mappings/shop-a-to-shop-b/id-mappings.json
-```
-
-### Transformation Pipeline
-
-Query responses have different structure than mutation inputs:
-
-```typescript
-// Query Response (GraphQL edges/node)
-{
-  products: {
-    edges: [
-      { node: { id: "...", title: "...", variants: { edges: [...] } } }
-    ]
-  }
-}
-
-// Mutation Input (flattened)
-{
-  input: {
-    title: "...",
-    variants: [...]  // Direct array, no edges/node
-  }
-}
-```
-
-### Streaming vs Buffering
-
-All JSONL processing uses async iterables to handle large datasets:
-
-```typescript
-// ❌ Bad: Load entire file into memory
-const data = await readFile("export.jsonl");
-const lines = data.split("\n").map(JSON.parse);
-
-// ✅ Good: Stream line-by-line
-for await (const line of streamJSONL(url)) {
-  yield transformLine(line);
-}
+├── benchmark.ts              # CLI entry point
+├── lib/
+│   ├── auth.ts               # Multi-shop authentication
+│   ├── bulk-operations.ts    # Bulk mutation orchestration
+│   ├── bulk-queue-manager.ts # Concurrent queue with chunking
+│   ├── rate-limiter.ts       # Token bucket for sync API
+│   ├── benchmark-runner.ts   # Orchestrates benchmark execution
+│   └── metrics-collector.ts  # Metrics tracking + Chart.js visualization
+├── workloads/
+│   ├── product-workload.ts   # productCreate workload generator
+│   └── metafield-workload.ts # metafieldsSet workload generator
+└── types/
+    └── index.ts              # TypeScript type definitions
 ```
 
 ## API Scopes Required
 
-- `read_products` - Export products
-- `write_products` - Import products
-- `read_inventory` - Export inventory data
-- `read_customers` - Export customers
-- `write_customers` - Import customers
+- `write_products` - For productCreate mutations
+- `write_metafields` - For metafieldsSet mutations
 
-## Limitations
+## Performance Patterns
 
-- **JSONL file size**: ~100MB target for optimal performance (Shopify supports larger)
-- **Bulk operations timeout**: 24 hours for mutations, 10 days for queries
-- **Concurrency limit**: Maximum 5 concurrent bulk operations per shop
-- **Orders**: Read-only, cannot be bulk imported (API limitation)
+### Small Datasets (100-500 resources)
+- Sync API often competitive or faster
+- Bulk operation startup overhead significant
+- Best for: Quick operations
+
+### Medium Datasets (1,000-5,000 resources)
+- Results vary by mutation type and network
+- Bulk ops show benefits with optimal chunking
+- Best for: Moderate data operations
+
+### Large Datasets (10,000+ resources)
+- Bulk ops significantly faster
+- Concurrency advantage scales linearly
+- Best for: Catalog imports, mass migrations
 
 ## Troubleshooting
 
 ### "No credentials found for shop"
+Configure credentials in `~/.shopify-bulk-operations/credentials.json` or environment variables.
 
-Ensure credentials are configured in `~/.shopify-bulk-operations/credentials.json` or environment variables.
+### Rate limiting in sync API
+This is expected behavior - the tool automatically backs off. Enable `--debug` to see details.
 
-### "Bulk operation failed with status: FAILED"
+### Incorrect resource counts for metafieldsSet
+The tool automatically multiplies by 25 for metafieldsSet (JSONL lines × 25 = metafields).
 
-Check the `partialDataUrl` in the error output for incomplete results. Common causes:
-- Missing API scopes
-- Query too complex (reduce fields or add filters)
-- Timeout (reduce dataset size)
+### Bulk operations seem stuck
+Wait 2-5 minutes for Shopify to clear previous operations, or use `list-running` command.
 
-### "GraphQL validation errors"
+### Chart not generated
+Ensure dependencies are installed: `npm install chartjs-node-canvas chart.js`
 
-Queries must use exact field names from the schema. Use `introspect_graphql_schema` to verify field availability.
+## Cleanup
+
+Benchmarks create REAL resources in your shop:
+
+```bash
+# productCreate: Products with titles starting with "Benchmark Product"
+# metafieldsSet: Metafields with namespaces like "product_details", "measurements", etc.
+
+# Delete via Shopify Admin UI or use bulk delete operations
+```
+
+## Advanced Features
+
+### Canary Routing
+Test against Shopify's canary environment:
+```bash
+npm run benchmark -- run --shop test-shop.myshopify.com --canary
+```
+
+### Bucket Count Configuration
+For Shopify staff testing parallel processing:
+```bash
+npm run benchmark -- run --shop test-shop.myshopify.com --bucket-count 10
+```
+
+This sets the `X-Bulk-Mutation-Bucket-Count` header for experimental bulk operation tuning.
 
 ## Development
 
@@ -415,42 +322,12 @@ Queries must use exact field names from the schema. Use `introspect_graphql_sche
 # Type checking
 npm run typecheck
 
-# Run tests
-npm test
-
 # Build
 npm run build
+
+# Run in development mode
+npm run dev -- run --shop test-shop.myshopify.com --count 100
 ```
-
-## Project Status
-
-### Performance Benchmark Tool ✅
-- ✅ Compare Bulk vs Sync API performance with real workloads
-- ✅ Support for productCreate and metafieldsSet mutations
-- ✅ Concurrent bulk operation queue manager with intelligent chunking
-- ✅ Concurrency benchmarking (5 concurrent vs 1 single operation)
-- ✅ Visual performance charts with Chart.js
-- ✅ Accurate resource counting for batch operations
-- ✅ Comprehensive error handling and ID verification
-- ✅ Canary routing and bucket count configuration
-- ✅ Real-time progress tracking
-
-### Store Copy Tool ✅
-- ✅ Complete products copy workflow (variants, images, metafields, collections)
-- ✅ Complete customers copy workflow (contact info, tags, metadata)
-- ✅ Export caching with validation-gated resume (hours → seconds)
-- ✅ ID mapping persisted per shop pair
-- ✅ Bulk operation cancellation
-- ✅ Debug mode for troubleshooting
-- ✅ Type-safe implementation with strict TypeScript
-- ✅ Memory-efficient streaming architecture
-
-### Future Enhancements
-- Additional workload types (customerCreate, orderEdit)
-- Orders, discounts, content resource handlers for store copy
-- Integration tests with real shops
-- Incremental/differential copy mode
-- Webhook-based operation monitoring (vs polling)
 
 ## References
 
