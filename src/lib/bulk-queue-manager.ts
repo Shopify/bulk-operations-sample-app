@@ -17,6 +17,7 @@ export interface BulkQueueConfig {
   maxFileSizeBytes: number; // Target: ~100MB
   pollIntervalMs: number; // How often to check for free slots
   bucketCount?: number; // Optional bucket count for canary routing
+  mutation?: string; // Mutation type for calculating actual resource counts
 }
 
 export interface QueuedOperation {
@@ -65,8 +66,15 @@ export class BulkQueueManager {
       // Small dataset: use all available concurrent slots
       targetChunks = Math.min(this.config.maxConcurrent, jsonlLines.length);
     } else {
-      // Large dataset: chunk by file size
-      targetChunks = Math.ceil(totalSize / this.config.maxFileSizeBytes);
+      // Large dataset: optimize for full utilization of all concurrent slots
+      // Calculate minimum chunks needed to stay under file size limit
+      const minChunksBySize = Math.ceil(totalSize / this.config.maxFileSizeBytes);
+
+      // Round up to nearest multiple of maxConcurrent to ensure all batches are full
+      // Example: 700MB with 100MB limit needs 7 chunks minimum
+      //   -> Round 7 up to 10 (next multiple of 5)
+      //   -> Creates 10 chunks: first batch of 5×100MB, second batch of 5×40MB
+      targetChunks = Math.ceil(minChunksBySize / this.config.maxConcurrent) * this.config.maxConcurrent;
     }
 
     // Split into equal-sized chunks by line count
@@ -260,7 +268,12 @@ export class BulkQueueManager {
             }
 
             // Update object count
-            op.objectCount = current.objectCount ? parseInt(current.objectCount, 10) : 0;
+            // For metafieldsSet, objectCount is JSONL lines, but each line contains 25 metafields
+            const rawObjectCount = current.objectCount ? parseInt(current.objectCount, 10) : 0;
+            const actualObjectCount = this.config.mutation === "metafieldsSet"
+              ? rawObjectCount * 25
+              : rawObjectCount;
+            op.objectCount = actualObjectCount;
 
             // Update metrics and shared state
             const totalCreated = Array.from(this.operations.values()).reduce(

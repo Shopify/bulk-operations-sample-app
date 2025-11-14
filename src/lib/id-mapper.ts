@@ -24,7 +24,7 @@ export class IDMapper {
 
     // Set up mappings path if shop pair is provided
     if (sourceShop && destinationShop) {
-      const cacheRoot = join(homedir(), ".shopify-store-copy", "mappings");
+      const cacheRoot = join(homedir(), ".shopify-bulk-operations", "mappings");
       const shopPair = `${sourceShop}-to-${destinationShop}`;
       this.mappingsPath = join(cacheRoot, shopPair, "id-mappings.json");
     } else {

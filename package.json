@@ -1,12 +1,12 @@
 {
-  "name": "shopify-store-copy",
+  "name": "shopify-bulk-operations-toolkit",
   "version": "1.0.0",
-  "description": "CLI tool for copying Shopify store data using bulk operations",
+  "description": "Shopify Bulk Operations toolkit with store copy and performance benchmarking tools",
   "type": "module",
   "main": "dist/index.js",
   "bin": {
-    "store-copy": "./dist/index.js",
-    "shopify-benchmark": "./dist/benchmark.js"
+    "shopify-bulk-copy": "./dist/index.js",
+    "shopify-bulk-benchmark": "./dist/benchmark.js"
   },
   "scripts": {
     "build": "tsc",

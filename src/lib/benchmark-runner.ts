@@ -7,6 +7,7 @@ import type { BulkOperationManager } from "./bulk-operations.js";
 import type { MetricsCollector, BenchmarkResults } from "./metrics-collector.js";
 import { RateLimiter } from "./rate-limiter.js";
 import { ProductWorkload } from "../workloads/product-workload.js";
+import { MetafieldWorkload } from "../workloads/metafield-workload.js";
 import { BulkQueueManager, type BulkQueueConfig } from "./bulk-queue-manager.js";
 import chalk from "chalk";
 import ora from "ora";
@@ -14,6 +15,7 @@ import ora from "ora";
 export interface BenchmarkConfig {
   shop: string;
   workload: string;
+  mutation: string;
   resourceCount: number;
   enableSync: boolean;
   enableBulk: boolean;
@@ -50,10 +52,10 @@ export class BenchmarkRunner {
    * Run the complete benchmark
    */
   async run(config: BenchmarkConfig): Promise<BenchmarkResults> {
-    const { shop, workload, resourceCount, enableSync, enableBulk, bucketCount } = config;
+    const { shop, workload, mutation, resourceCount, enableSync, enableBulk, bucketCount } = config;
 
-    // Create workload generator
-    const workloadGen = this.createWorkload(workload, resourceCount);
+    // Create workload generator (creates test product if needed, outside benchmark timing)
+    const workloadGen = await this.createWorkload(workload, mutation, resourceCount, shop);
 
     console.log(chalk.bold.yellow("🚀 Starting Benchmark...\n"));
 
@@ -171,7 +173,7 @@ export class BenchmarkRunner {
       // If both enabled, run bulk first (completely), then sync
       if (enableBulk && enableSync) {
         // Run bulk operations first (spinner starts after enqueue)
-        await this.runBulkOperations(shop, workloadGen, sharedState, bucketCount, () => {
+        await this.runBulkOperations(shop, workloadGen, mutation, sharedState, bucketCount, () => {
           spinner.start();
           updateInterval = setInterval(updateSpinner, 250);
         });
@@ -186,10 +188,10 @@ export class BenchmarkRunner {
         sharedState.startTime = Date.now();
         spinner.start();
         updateInterval = setInterval(updateSpinner, 250);
-        await this.runSyncBenchmark(shop, workloadGen, sharedState);
+        await this.runSyncBenchmark(shop, workloadGen, mutation, sharedState);
       } else if (enableBulk) {
         // Only bulk (spinner starts after enqueue)
-        await this.runBulkOperations(shop, workloadGen, sharedState, bucketCount, () => {
+        await this.runBulkOperations(shop, workloadGen, mutation, sharedState, bucketCount, () => {
           spinner.start();
           updateInterval = setInterval(updateSpinner, 250);
         });
@@ -198,7 +200,7 @@ export class BenchmarkRunner {
         sharedState.mode = "sync";
         spinner.start();
         updateInterval = setInterval(updateSpinner, 250);
-        await this.runSyncBenchmark(shop, workloadGen, sharedState);
+        await this.runSyncBenchmark(shop, workloadGen, mutation, sharedState);
       }
 
       if (updateInterval) clearInterval(updateInterval);
@@ -214,14 +216,83 @@ export class BenchmarkRunner {
   }
 
   /**
+   * Create a test product for metafield benchmarking
+   * This runs outside the benchmark timer
+   */
+  private async createTestProduct(shop: string): Promise<string> {
+    const spinner = ora("Creating test product for metafield benchmark...").start();
+
+    try {
+      const client = await this.auth.getGraphQLClient(shop, this.forceCanary);
+
+      const mutation = `
+        mutation productCreate($input: ProductInput!) {
+          productCreate(input: $input) {
+            product {
+              id
+            }
+            userErrors {
+              field
+              message
+            }
+          }
+        }
+      `;
+
+      const result = await client.mutate<{
+        productCreate: {
+          product: { id: string } | null;
+          userErrors: ReadonlyArray<{ field: readonly string[] | null; message: string }>;
+        };
+      }>(mutation, {
+        input: {
+          title: `Metafield Benchmark Test Product ${Date.now()}`,
+          descriptionHtml: "<p>Test product for metafield benchmark</p>",
+          vendor: "Benchmark Suite",
+          productType: "Test",
+          status: "ACTIVE",
+        },
+      });
+
+      if (result.productCreate.userErrors.length > 0) {
+        const errors = result.productCreate.userErrors.map(e => e.message).join(", ");
+        throw new Error(`Failed to create test product: ${errors}`);
+      }
+
+      if (!result.productCreate.product?.id) {
+        throw new Error("Product creation succeeded but no ID returned");
+      }
+
+      const productId = result.productCreate.product.id;
+      spinner.succeed(chalk.green(`Test product created: ${productId}`));
+
+      return productId;
+    } catch (error) {
+      spinner.fail(chalk.red("Failed to create test product"));
+      throw error;
+    }
+  }
+
+  /**
    * Create workload generator based on type
    */
-  private createWorkload(type: string, count: number): ProductWorkload {
-    if (type === "products") {
+  private async createWorkload(
+    type: string,
+    mutation: string,
+    count: number,
+    shop: string
+  ): Promise<ProductWorkload | MetafieldWorkload> {
+    if (type === "products" && mutation === "productCreate") {
       return new ProductWorkload(count);
     }
-    // Add more workload types here
-    throw new Error(`Unknown workload type: ${type}`);
+
+    if (mutation === "metafieldsSet") {
+      // Create a test product first (outside benchmark timing)
+      const productId = await this.createTestProduct(shop);
+      return new MetafieldWorkload(count, productId);
+    }
+
+    throw new Error(`Unknown workload/mutation combination: ${type}/${mutation}`);
   }
 
   /**
@@ -229,7 +300,8 @@ export class BenchmarkRunner {
    */
   private async runSyncBenchmark(
     shop: string,
-    workload: ProductWorkload,
+    workload: ProductWorkload | MetafieldWorkload,
+    mutation: string,
     sharedState: SharedBenchmarkState
   ): Promise<void> {
     this.metrics.startSync();
@@ -240,20 +312,46 @@ export class BenchmarkRunner {
     let created = 0;
     let errors = 0;
 
-    const mutation = `
-      mutation productCreate($input: ProductInput!) {
-        productCreate(input: $input) {
-          product {
-            id
-            title
-          }
-          userErrors {
-            field
-            message
+    // Determine mutation string and response field based on mutation type
+    let mutationString: string;
+    let responseField: string;
+
+    if (mutation === "productCreate") {
+      mutationString = `
+        mutation productCreate($input: ProductInput!) {
+          productCreate(input: $input) {
+            product {
+              id
+              title
+            }
+            userErrors {
+              field
+              message
+            }
           }
         }
-      }
-    `;
+      `;
+      responseField = "productCreate";
+    } else if (mutation === "metafieldsSet") {
+      mutationString = `
+        mutation metafieldsSet($metafields: [MetafieldsSetInput!]!) {
+          metafieldsSet(metafields: $metafields) {
+            metafields {
+              id
+              namespace
+              key
+            }
+            userErrors {
+              field
+              message
+            }
+          }
+        }
+      `;
+      responseField = "metafieldsSet";
+    } else {
+      throw new Error(`Unknown mutation type: ${mutation}`);
+    }
 
     try {
       // Create operation queue
@@ -265,39 +363,92 @@ export class BenchmarkRunner {
           let success = false;
 
           while (!success) {
-            // Wait for rate limit availability (productCreate is typically 10-15 cost)
+            // Wait for rate limit availability (mutations are typically 10-15 cost)
             await rateLimiter.wait(1); // Use minimal estimate to maximize throughput
 
             try {
-              const result = await client.mutate<{
-                productCreate: {
-                  product: { id: string; title: string } | null;
-                  userErrors: ReadonlyArray<{ field: readonly string[] | null; message: string }>;
-                };
-                extensions?: {
-                  cost?: {
-                    throttleStatus?: {
-                      currentlyAvailable?: number;
-                      restoreRate?: number;
-                      maximumAvailable?: number;
-                    };
-                  };
-                };
-              }>(mutation, { input: item });
+              // Build variables based on mutation type
+              const variables = mutation === "metafieldsSet"
+                ? { metafields: (item as any).metafields }
+                : { input: item };
+
+              const result = await client.mutate<any>(mutationString, variables);
 
               // Update rate limiter with actual costs from response
               if (result.extensions?.cost?.throttleStatus) {
                 rateLimiter.updateFromResponse(result.extensions.cost.throttleStatus);
               }
 
-              if (result.productCreate.userErrors.length === 0 && result.productCreate.product) {
-                created++;
-              } else {
-                errors++;
+              // Check for top-level GraphQL errors first
+              if (result.errors && result.errors.length > 0) {
+                // For metafieldsSet, count all intended metafields as errors
+                if (mutation === "metafieldsSet") {
+                  const metafieldCount = (item as any).metafields?.length || 1;
+                  errors += metafieldCount;
+                } else {
+                  errors++;
+                }
                 this.metrics.recordSyncError();
-
                 if (this.debug) {
-                  console.error("Sync API error:", result.productCreate.userErrors);
+                  console.error("Sync API top-level errors:", result.errors);
+                }
+              } else {
+                // Check success based on mutation type
+                const mutationResult = result[responseField];
+                if (!mutationResult) {
+                  // For metafieldsSet, count all intended metafields as errors
+                  if (mutation === "metafieldsSet") {
+                    const metafieldCount = (item as any).metafields?.length || 1;
+                    errors += metafieldCount;
+                  } else {
+                    errors++;
+                  }
+                  this.metrics.recordSyncError();
+                  if (this.debug) {
+                    console.error("Sync API error: No mutation result returned");
+                  }
+                } else {
+                  const hasUserErrors = mutationResult.userErrors && mutationResult.userErrors.length > 0;
+
+                  // Verify actual data was created with IDs
+                  let hasData = false;
+                  let actualCreatedCount = 0;
+
+                  if (mutation === "metafieldsSet") {
+                    if (mutationResult.metafields && mutationResult.metafields.length > 0) {
+                      // Verify each metafield has an ID (confirms creation)
+                      actualCreatedCount = mutationResult.metafields.filter((mf: any) => mf && mf.id).length;
+                      hasData = actualCreatedCount > 0;
+
+                      if (this.debug && actualCreatedCount > 0) {
+                        console.log(`✓ Created ${actualCreatedCount} metafields: ${mutationResult.metafields.map((mf: any) => mf.id).join(', ')}`);
+                      }
+                    }
+                  } else {
+                    hasData = mutationResult.product !== null && mutationResult.product.id;
+                    actualCreatedCount = hasData ? 1 : 0;
+                  }
+
+                  if (!hasUserErrors && hasData) {
+                    // For metafieldsSet, count actual metafields created (with IDs)
+                    created += actualCreatedCount;
+                  } else {
+                    // For metafieldsSet errors, count the number of metafields that failed
+                    // (the operation was for multiple metafields)
+                    if (mutation === "metafieldsSet") {
+                      // Count the intended metafields in this operation from the input
+                      const metafieldCount = (item as any).metafields?.length || 1;
+                      errors += metafieldCount;
+                      this.metrics.recordSyncError();
+                    } else {
+                      errors++;
+                      this.metrics.recordSyncError();
+                    }
+
+                    if (this.debug) {
+                      console.error("Sync API user errors:", mutationResult.userErrors);
+                    }
+                  }
                 }
               }
 
@@ -324,7 +475,13 @@ export class BenchmarkRunner {
                 // Continue retry loop
               } else {
                 // Non-throttle error - count it and exit retry loop
-                errors++;
+                // For metafieldsSet, count all intended metafields as errors
+                if (mutation === "metafieldsSet") {
+                  const metafieldCount = (item as any).metafields?.length || 1;
+                  errors += metafieldCount;
+                } else {
+                  errors++;
+                }
                 this.metrics.recordSyncError();
 
                 // Update progress
@@ -463,7 +620,8 @@ export class BenchmarkRunner {
    */
   private async runBulkOperations(
     shop: string,
-    workload: ProductWorkload,
+    workload: ProductWorkload | MetafieldWorkload,
+    mutation: string,
     sharedState: SharedBenchmarkState,
     bucketCount?: number,
     onEnqueueComplete?: () => void
@@ -487,6 +645,7 @@ export class BenchmarkRunner {
       maxConcurrent: 5,
       maxFileSizeBytes: 100 * 1024 * 1024, // 100 MB
       pollIntervalMs: 5000, // Check for free slots every 5 seconds
+      mutation, // Pass mutation type for accurate resource counting
     };
 
     // Add bucket count if provided (for canary routing)
@@ -516,17 +675,32 @@ export class BenchmarkRunner {
 
     sharedState.bulkStatus = "running";
 
-    // Process all chunks with automatic queue management
-    const mutation = `
-      mutation productCreate($input: ProductInput!) {
-        productCreate(input: $input) {
-          product { id }
-          userErrors { message }
-        }
-      }
-    `;
+    // Determine mutation string based on mutation type
+    let mutationString: string;
 
-    const operations = await queueManager.processChunks(chunks, mutation, onEnqueueComplete);
+    if (mutation === "productCreate") {
+      mutationString = `
+        mutation productCreate($input: ProductInput!) {
+          productCreate(input: $input) {
+            product { id }
+            userErrors { message }
+          }
+        }
+      `;
+    } else if (mutation === "metafieldsSet") {
+      mutationString = `
+        mutation metafieldsSet($metafields: [MetafieldsSetInput!]!) {
+          metafieldsSet(metafields: $metafields) {
+            metafields { id }
+            userErrors { message }
+          }
+        }
+      `;
+    } else {
+      throw new Error(`Unknown mutation type: ${mutation}`);
+    }
+
+    const operations = await queueManager.processChunks(chunks, mutationString, onEnqueueComplete);
 
     // Check for failures
     const summary = queueManager.getSummary();
@@ -557,13 +731,14 @@ export class BenchmarkRunner {
   async runConcurrencyBenchmark(config: {
     shop: string;
     workload: string;
+    mutation: string;
     resourceCount: number;
     bucketCount?: number;
   }): Promise<{
     concurrent5: { totalTimeMs: number; resourcesCreated: number; errors: number };
     single: { totalTimeMs: number; resourcesCreated: number; errors: number };
   }> {
-    const { shop, workload, resourceCount, bucketCount } = config;
+    const { shop, workload, mutation, resourceCount, bucketCount } = config;
 
     console.log(chalk.bold.cyan("\n⚡ Bulk Operations Concurrency Benchmark\n"));
     console.log(chalk.gray(`Shop:        ${shop}`));
@@ -603,6 +778,7 @@ export class BenchmarkRunner {
     const concurrent5Result = await this.runBulkWithConcurrency(
       shop,
       workload,
+      mutation,
       resourceCount,
       5,
       bucketCount
@@ -612,6 +788,7 @@ export class BenchmarkRunner {
     const singleResult = await this.runBulkWithConcurrency(
       shop,
       workload,
+      mutation,
       resourceCount,
       1,
       bucketCount
@@ -629,11 +806,12 @@ export class BenchmarkRunner {
   private async runBulkWithConcurrency(
     shop: string,
     workloadType: string,
+    mutation: string,
     resourceCount: number,
     maxConcurrent: number,
     bucketCount?: number
   ): Promise<{ totalTimeMs: number; resourcesCreated: number; errors: number }> {
-    const workload = this.createWorkload(workloadType, resourceCount);
+    const workload = await this.createWorkload(workloadType, mutation, resourceCount, shop);
     const jsonlLines = workload.generateBulk();
 
     const inputSizeBytes = jsonlLines.reduce(
@@ -646,6 +824,7 @@ export class BenchmarkRunner {
       maxConcurrent,
       maxFileSizeBytes: 100 * 1024 * 1024,
       pollIntervalMs: 5000,
+      mutation, // Pass mutation type for accurate resource counting
     };
 
     if (bucketCount !== undefined) {
@@ -694,17 +873,33 @@ export class BenchmarkRunner {
     let updateInterval: NodeJS.Timeout | undefined;
     const startTime = Date.now();
 
-    const mutation = `
-      mutation productCreate($input: ProductInput!) {
-        productCreate(input: $input) {
-          product { id }
-          userErrors { message }
+    // Determine mutation string based on mutation type
+    let mutationString: string;
+
+    if (mutation === "productCreate") {
+      mutationString = `
+        mutation productCreate($input: ProductInput!) {
+          productCreate(input: $input) {
+            product { id }
+            userErrors { message }
+          }
         }
-      }
-    `;
+      `;
+    } else if (mutation === "metafieldsSet") {
+      mutationString = `
+        mutation metafieldsSet($metafields: [MetafieldsSetInput!]!) {
+          metafieldsSet(metafields: $metafields) {
+            metafields { id }
+            userErrors { message }
+          }
+        }
+      `;
+    } else {
+      throw new Error(`Unknown mutation type: ${mutation}`);
+    }
 
     try {
-      await queueManager.processChunks(chunks, mutation, () => {
+      await queueManager.processChunks(chunks, mutationString, () => {
         // Start spinner after all operations are enqueued
         spinner.start();
         updateInterval = setInterval(updateSpinner, 250);

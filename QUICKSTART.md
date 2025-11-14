@@ -24,8 +24,8 @@ export DEST_SHOP_TOKEN="shpat_yyyyyyyyyyyyyyyyyyyyyyyyyyyyy"
 ### Option B: Credentials File
 
 ```bash
-mkdir -p ~/.shopify-store-copy
-cp credentials.example.json ~/.shopify-store-copy/credentials.json
+mkdir -p ~/.shopify-bulk-operations
+cp credentials.example.json ~/.shopify-bulk-operations/credentials.json
 ```
 
 Edit the file with your actual shop domains and tokens.

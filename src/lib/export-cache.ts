@@ -31,7 +31,7 @@ export class ExportCache {
   private readonly maxAge: number; // milliseconds
 
   constructor(cacheRoot?: string, maxAgeDays?: number) {
-    this.cacheRoot = cacheRoot ?? join(homedir(), ".shopify-store-copy", "exports");
+    this.cacheRoot = cacheRoot ?? join(homedir(), ".shopify-bulk-operations", "exports");
     this.maxAge = (maxAgeDays ?? 7) * 24 * 60 * 60 * 1000;
   }
 

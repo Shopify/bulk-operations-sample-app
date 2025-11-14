@@ -39,7 +39,7 @@ program
   .option("--canary", "Force routing to canary environment", false)
   .option(
     "--credentials <path>",
-    "Path to credentials file (default: ~/.shopify-store-copy/credentials.json)"
+    "Path to credentials file (default: ~/.shopify-bulk-operations/credentials.json)"
   )
   .action(async (options) => {
     const { from, to, for: resourcesStr, dryRun, resume, forceExport, cancelPreviousExport, debug, canary, credentials } = options;

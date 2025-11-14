@@ -20,7 +20,7 @@ export interface CredentialStore {
 
 /**
  * File-based credential storage
- * Reads from ~/.shopify-store-copy/credentials.json
+ * Reads from ~/.shopify-bulk-operations/credentials.json
  */
 export class FileCredentialStore implements CredentialStore {
   private readonly credentialsPath: string;
@@ -28,7 +28,7 @@ export class FileCredentialStore implements CredentialStore {
 
   constructor(credentialsPath?: string) {
     this.credentialsPath =
-      credentialsPath ?? join(homedir(), ".shopify-store-copy", "credentials.json");
+      credentialsPath ?? join(homedir(), ".shopify-bulk-operations", "credentials.json");
   }
 
   async getCredentials(shop: string): Promise<ShopCredentials | null> {
@@ -160,7 +160,7 @@ export class ShopifyAuth {
     const credentials = await this.credentialStore.getCredentials(shop);
     if (!credentials) {
       throw new Error(
-        `No credentials found for shop: ${shop}. Please configure credentials in ~/.shopify-store-copy/credentials.json or environment variables.`
+        `No credentials found for shop: ${shop}. Please configure credentials in ~/.shopify-bulk-operations/credentials.json or environment variables.`
       );
     }
 
@@ -242,6 +242,12 @@ export class ShopifyAuth {
         }
 
         const response = await client.request(mutation, options as any);
+
+        // Always log canary routing status when canary is requested
+        if (defaultHeaders["Shopify-Force-Canary"]) {
+          const stage = response.headers?.['X-Shopify-Stage']?.[0] || response.headers?.['x-shopify-stage']?.[0];
+          console.log(`✓ Canary routing: X-Shopify-Stage = ${stage || 'NOT SET - ROUTING FAILED'}`);
+        }
 
         if (debug) {
           console.log('🔍 Debug: GraphQL Mutation Response');

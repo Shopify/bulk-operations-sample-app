@@ -47,6 +47,11 @@ program
     "products"
   )
   .option(
+    "--mutation <type>",
+    "Mutation type: productCreate, metafieldsSet",
+    "productCreate"
+  )
+  .option(
     "--count <number>",
     "Number of resources to create per method",
     "100"
@@ -64,7 +69,7 @@ program
   .option("--debug", "Enable debug logging", false)
   .option(
     "--credentials <path>",
-    "Path to credentials file (default: ~/.shopify-store-copy/credentials.json)"
+    "Path to credentials file (default: ~/.shopify-bulk-operations/credentials.json)"
   )
   .option(
     "--bucket-count <number>",
@@ -72,7 +77,7 @@ program
   )
   .option("--canary", "Force routing to canary environment", false)
   .action(async (options) => {
-    const { shop, workload, count, methods, output, debug, credentials, bucketCount, canary } = options;
+    const { shop, workload, mutation, count, methods, output, debug, credentials, bucketCount, canary } = options;
 
     // Validate required options
     if (!shop) {
@@ -102,6 +107,7 @@ program
     console.log(chalk.bold.cyan("\n⚡ Shopify API Performance Benchmark\n"));
     console.log(chalk.gray(`Shop:        ${shop}`));
     console.log(chalk.gray(`Workload:    ${workload}`));
+    console.log(chalk.gray(`Mutation:    ${mutation}`));
     console.log(chalk.gray(`Count:       ${resourceCount} resources per method`));
     console.log(chalk.gray(`Methods:     ${enableSync ? "Sync" : ""}${enableSync && enableBulk ? " + " : ""}${enableBulk ? "Bulk" : ""}`));
     console.log(chalk.gray(`Output:      ${output}\n`));
@@ -156,6 +162,7 @@ program
       const benchmarkConfig: {
         shop: string;
         workload: string;
+        mutation: string;
         resourceCount: number;
         enableSync: boolean;
         enableBulk: boolean;
@@ -163,6 +170,7 @@ program
       } = {
         shop,
         workload,
+        mutation,
         resourceCount,
         enableSync,
         enableBulk,
@@ -228,7 +236,7 @@ program
   .requiredOption("--shop <shop>", "Shop domain (e.g., test-shop.myshopify.com)")
   .option(
     "--credentials <path>",
-    "Path to credentials file (default: ~/.shopify-store-copy/credentials.json)"
+    "Path to credentials file (default: ~/.shopify-bulk-operations/credentials.json)"
   )
   .option("--debug", "Enable debug logging", false)
   .option("--canary", "Force routing to canary environment", false)
@@ -278,6 +286,11 @@ program
     "products"
   )
   .option(
+    "--mutation <type>",
+    "Mutation type: productCreate, metafieldsSet",
+    "productCreate"
+  )
+  .option(
     "--count <number>",
     "Number of resources to create per test",
     "1000"
@@ -285,7 +298,7 @@ program
   .option("--debug", "Enable debug logging", false)
   .option(
     "--credentials <path>",
-    "Path to credentials file (default: ~/.shopify-store-copy/credentials.json)"
+    "Path to credentials file (default: ~/.shopify-bulk-operations/credentials.json)"
   )
   .option(
     "--bucket-count <number>",
@@ -293,7 +306,7 @@ program
   )
   .option("--canary", "Force routing to canary environment", false)
   .action(async (options) => {
-    const { shop, workload, count, debug, credentials, bucketCount, canary } = options;
+    const { shop, workload, mutation, count, debug, credentials, bucketCount, canary } = options;
 
     const resourceCount = parseInt(count, 10);
     if (isNaN(resourceCount) || resourceCount <= 0) {
@@ -347,11 +360,13 @@ program
       const benchmarkConfig: {
         shop: string;
         workload: string;
+        mutation: string;
         resourceCount: number;
         bucketCount?: number;
       } = {
         shop,
         workload,
+        mutation,
         resourceCount,
       };
 

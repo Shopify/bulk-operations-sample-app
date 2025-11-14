@@ -1,10 +1,11 @@
-# Shopify Bulk Operations Tools
+# Shopify Bulk Operations Toolkit
 
-A TypeScript toolkit for Shopify bulk operations, featuring:
-1. **Store Copy Tool** - Copy data between Shopify shops
-2. **Performance Benchmark** - Compare Bulk Operations vs Synchronous API performance
+A production-ready TypeScript toolkit for working with Shopify's Bulk Operations API, featuring:
 
-Built with type safety, streaming architecture, and proper dependency resolution.
+1. **Performance Benchmark Tool** - Compare Bulk Operations vs Synchronous API performance with real workloads
+2. **Store Copy Tool** - Copy data between Shopify shops using bulk operations
+
+Built with type safety, streaming architecture, and memory-efficient JSONL processing.
 
 ## Features
 
@@ -33,8 +34,8 @@ Built with type safety, streaming architecture, and proper dependency resolution
 
 ## Quick Links
 
+- **[Performance Benchmark Tool](#performance-benchmark-tool)** - Compare API performance with real workloads
 - **[Store Copy Tool](#store-copy-tool)** - Copy data between shops
-- **[Performance Benchmark](#performance-benchmark)** - Compare API methods and concurrency
 
 ## Installation
 
@@ -57,7 +58,7 @@ export DEST_SHOP_TOKEN="shpat_yyyyy"
 
 ### Option 2: Credentials File
 
-Create `~/.shopify-store-copy/credentials.json`:
+Create `~/.shopify-bulk-operations/credentials.json`:
 
 ```json
 {
@@ -141,52 +142,69 @@ npm start -- list-exports [--shop <shop>]
 
 Lists all cached export operations, optionally filtered by shop domain.
 
-## Performance Benchmark
+## Performance Benchmark Tool
 
-Compare the performance of Bulk Operations API vs Synchronous API for various workloads.
+A comprehensive benchmarking tool for comparing Shopify API performance across different methods and workloads. Supports both **productCreate** and **metafieldsSet** mutations with real workload generation.
+
+### What It Does
+
+- **Compares API Methods**: Bulk Operations vs Synchronous API with real-world workloads
+- **Tests Concurrency**: Measures parallelization benefits of 5 concurrent vs 1 single bulk operation
+- **Multiple Mutations**: Supports `productCreate` and `metafieldsSet` workloads
+- **Visual Output**: Generates performance charts and detailed metrics
+- **Production Testing**: Canary routing and bucket count configuration for testing experimental features
 
 ### Benchmark Commands
 
-**Compare Bulk vs Sync**
+#### Compare Bulk vs Sync APIs
+
 ```bash
-npm run benchmark -- run --shop test-shop.myshopify.com --workload products --count 100
+# Test productCreate mutation (creates 1000 products)
+npm run benchmark -- run --shop test-shop.myshopify.com --mutation productCreate --count 1000
+
+# Test metafieldsSet mutation (creates 1000 metafields, 25 per operation)
+npm run benchmark -- run --shop test-shop.myshopify.com --mutation metafieldsSet --count 1000
 ```
 
-Options:
+**Options:**
 - `--shop <shop>` - Test shop domain (required)
-- `--workload <type>` - Workload type: products, customers, orders, metaobjects (default: products)
+- `--mutation <type>` - Mutation type: `productCreate` or `metafieldsSet` (default: productCreate)
 - `--count <number>` - Number of resources to create per method (default: 100)
-- `--methods <methods>` - Methods to test: sync, bulk, or both (default: both)
+- `--methods <methods>` - Methods to test: `sync`, `bulk`, or `both` (default: both)
 - `--output <path>` - Output directory for results (default: ./benchmark-results)
-- `--bucket-count <number>` - Bucket count for bulk operations (experimental)
+- `--bucket-count <number>` - Bucket count for bulk operations (experimental, for Shopify staff)
 - `--canary` - Route to canary environment (default: false)
 - `--debug` - Enable debug logging (default: false)
 - `--credentials <path>` - Custom credentials file path
 
-**Concurrency Benchmark**
+#### Concurrency Benchmark
+
 ```bash
+# Compare 5 concurrent vs 1 single bulk operation
 npm run benchmark -- concurrency --shop test-shop.myshopify.com --count 1000
 ```
 
-Compares 5 concurrent bulk operations vs 1 single operation to measure parallelization benefits.
+Measures the performance improvement from running 5 concurrent bulk operations vs a single operation.
 
-Options:
+**Options:**
 - `--shop <shop>` - Test shop domain (required)
-- `--workload <type>` - Workload type (default: products)
+- `--mutation <type>` - Mutation type: `productCreate` or `metafieldsSet` (default: productCreate)
 - `--count <number>` - Number of resources to create per test (default: 1000)
 - `--bucket-count <number>` - Bucket count for bulk operations (experimental)
 - `--canary` - Route to canary environment (default: false)
 - `--debug` - Enable debug logging (default: false)
 - `--credentials <path>` - Custom credentials file path
 
-**List Running Operations**
+#### List Running Operations
+
 ```bash
+# Show all running bulk operations for a shop
 npm run benchmark -- list-running --shop test-shop.myshopify.com
 ```
 
-Lists all currently running bulk operations for a shop.
+Lists all currently running bulk operations to avoid concurrency limit conflicts.
 
-Options:
+**Options:**
 - `--shop <shop>` - Shop domain (required)
 - `--canary` - Route to canary environment (default: false)
 - `--debug` - Enable debug logging (default: false)
@@ -194,10 +212,41 @@ Options:
 
 ### Benchmark Output
 
-The benchmark tool generates:
-- `benchmark-results/metrics.json` - Raw performance data
-- `benchmark-results/comparison.png` - Visual performance chart
-- Console output with timing, throughput, and winner analysis
+Each benchmark run generates:
+
+1. **Console Output**: Real-time progress with timing and throughput metrics
+2. **metrics.json**: Raw performance data including:
+   - Total time, resources created, errors, throttles
+   - Resources per second for each method
+   - Time-series data points for visualization
+3. **comparison.png**: Performance chart showing resource creation over time for both methods
+
+Example output:
+```
+✓ Sync API benchmark completed!
+  Resources created: 1,000,000
+  Total time: 382.63s
+  Throughput: 2613.52 resources/sec
+
+✓ Bulk Operations benchmark completed!
+  Resources created: 1,000,000
+  Total time: 579.63s
+  Throughput: 1725.23 resources/sec
+```
+
+### Understanding MetafieldsSet Benchmarks
+
+The `metafieldsSet` mutation batches up to 25 metafields per operation:
+- `--count 1000` creates 1000 metafields across 40 operations (1000 ÷ 25 = 40)
+- Bulk API `objectCount` reports JSONL lines processed (40), but metrics show actual metafields (1000)
+- Each operation creates varied metafield types: text, numbers, dates, JSON, ratings, money fields
+
+### Chunking Strategy
+
+For bulk operations, the tool automatically optimizes chunking:
+- **Small datasets** (<100MB): Split into 5 chunks to maximize concurrency
+- **Large datasets** (>100MB): Split into multiples of 5 chunks (e.g., 700MB → 10 chunks: 5×100MB + 5×40MB)
+- Ensures all 5 concurrent operation slots are fully utilized
 
 ## Architecture
 
@@ -221,8 +270,8 @@ src/
 │   ├── products.ts  # Products export/transform/import workflow
 │   └── customers.ts # Customers export/transform/import workflow
 ├── workloads/       # Benchmark workload generators
-│   ├── product-workload.ts      # Product creation workload
-│   └── customer-workload.ts     # Customer creation workload
+│   ├── product-workload.ts      # Product creation workload (productCreate)
+│   └── metafield-workload.ts    # Metafield creation workload (metafieldsSet)
 ├── index.ts         # Store copy CLI entry point
 └── benchmark.ts     # Benchmark CLI entry point
 ```
@@ -261,7 +310,7 @@ Exports are automatically cached to avoid expensive re-exports:
 
 ```typescript
 // Cache structure
-~/.shopify-store-copy/
+~/.shopify-bulk-operations/
 ├── exports/
 │   └── {shop}/
 │       └── {resource}/
@@ -287,7 +336,7 @@ Source shop global IDs (GIDs) are shop-specific and must be rewritten:
 // Mapper tracks: 123 → 456 for future references
 
 // Stored per shop pair
-~/.shopify-store-copy/mappings/shop-a-to-shop-b/id-mappings.json
+~/.shopify-bulk-operations/mappings/shop-a-to-shop-b/id-mappings.json
 ```
 
 ### Transformation Pipeline
@@ -347,7 +396,7 @@ for await (const line of streamJSONL(url)) {
 
 ### "No credentials found for shop"
 
-Ensure credentials are configured in `~/.shopify-store-copy/credentials.json` or environment variables.
+Ensure credentials are configured in `~/.shopify-bulk-operations/credentials.json` or environment variables.
 
 ### "Bulk operation failed with status: FAILED"
 
@@ -375,27 +424,32 @@ npm run build
 
 ## Project Status
 
-This is a production-ready foundation with:
+### Performance Benchmark Tool ✅
+- ✅ Compare Bulk vs Sync API performance with real workloads
+- ✅ Support for productCreate and metafieldsSet mutations
+- ✅ Concurrent bulk operation queue manager with intelligent chunking
+- ✅ Concurrency benchmarking (5 concurrent vs 1 single operation)
+- ✅ Visual performance charts with Chart.js
+- ✅ Accurate resource counting for batch operations
+- ✅ Comprehensive error handling and ID verification
+- ✅ Canary routing and bucket count configuration
+- ✅ Real-time progress tracking
+
+### Store Copy Tool ✅
 - ✅ Complete products copy workflow (variants, images, metafields, collections)
 - ✅ Complete customers copy workflow (contact info, tags, metadata)
 - ✅ Export caching with validation-gated resume (hours → seconds)
 - ✅ ID mapping persisted per shop pair
 - ✅ Bulk operation cancellation
 - ✅ Debug mode for troubleshooting
-- ✅ Validated GraphQL operations
-- ✅ Type-safe implementation
-- ✅ Memory-efficient streaming
-- ✅ Comprehensive error handling
-- ✅ Canary routing support for testing experimental features
-- ✅ Bucket count override for parallel processing tuning
-- ✅ Concurrency benchmarking (5 concurrent vs 1 single operation)
-- ✅ Performance comparison (Bulk vs Sync API)
-- ✅ Concurrent bulk operation queue manager with chunking
+- ✅ Type-safe implementation with strict TypeScript
+- ✅ Memory-efficient streaming architecture
 
-Remaining work:
-- Orders, discounts, content resource handlers
+### Future Enhancements
+- Additional workload types (customerCreate, orderEdit)
+- Orders, discounts, content resource handlers for store copy
 - Integration tests with real shops
-- Incremental/differential copy mode (skip existing resources)
+- Incremental/differential copy mode
 - Webhook-based operation monitoring (vs polling)
 
 ## References
