@@ -211,12 +211,6 @@ export class ShopifyAuth {
           console.log('🔍 Debug: GraphQL Query Response');
           console.log('  Response Headers:', JSON.stringify(response.headers, null, 2));
           console.log('  Data:', JSON.stringify(response.data, null, 2));
-
-          // Log canary routing status in debug mode
-          const stage = response.headers?.['X-Shopify-Stage']?.[0] || response.headers?.['x-shopify-stage']?.[0];
-          if (stage) {
-            console.log(`  🎯 Routing: X-Shopify-Stage = ${stage}`);
-          }
           console.log();
         }
 
@@ -229,11 +223,6 @@ export class ShopifyAuth {
           ? { variables, headers }
           : { headers };
 
-        // Always log headers when extra headers are provided (for debugging bucket count)
-        if (extraHeaders && Object.keys(extraHeaders).length > 0) {
-          console.log('✓ GraphQL mutation headers:', JSON.stringify(headers, null, 2));
-        }
-
         if (debug) {
           console.log('\n🔍 Debug: GraphQL Mutation Request');
           console.log('  Headers:', JSON.stringify(headers, null, 2));
@@ -243,22 +232,10 @@ export class ShopifyAuth {
 
         const response = await client.request(mutation, options as any);
 
-        // Always log canary routing status when canary is requested
-        if (defaultHeaders["Shopify-Force-Canary"]) {
-          const stage = response.headers?.['X-Shopify-Stage']?.[0] || response.headers?.['x-shopify-stage']?.[0];
-          console.log(`✓ Canary routing: X-Shopify-Stage = ${stage || 'NOT SET - ROUTING FAILED'}`);
-        }
-
         if (debug) {
           console.log('🔍 Debug: GraphQL Mutation Response');
           console.log('  Response Headers:', JSON.stringify(response.headers, null, 2));
           console.log('  Data:', JSON.stringify(response.data, null, 2));
-
-          // Log canary routing status in debug mode
-          const stage = response.headers?.['X-Shopify-Stage']?.[0] || response.headers?.['x-shopify-stage']?.[0];
-          if (stage) {
-            console.log(`  🎯 Routing: X-Shopify-Stage = ${stage}`);
-          }
           console.log();
         }
 

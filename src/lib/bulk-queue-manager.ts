@@ -178,7 +178,6 @@ export class BulkQueueManager {
     const extraHeaders: Record<string, string> = {};
     if (this.config.bucketCount) {
       extraHeaders["X-Bulk-Mutation-Bucket-Count"] = String(this.config.bucketCount);
-      console.log(`✓ Setting X-Bulk-Mutation-Bucket-Count header: ${this.config.bucketCount}`);
     }
 
     type BulkOperationRunResult = {
