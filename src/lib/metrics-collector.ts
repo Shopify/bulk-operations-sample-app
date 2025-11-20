@@ -10,6 +10,7 @@ export interface DataPoint {
   timestamp: number; // ms since benchmark start
   resourcesCreated: number;
   method: "sync" | "bulk";
+  operationId?: string; // For bulk operations - which operation this point belongs to
 }
 
 export interface BenchmarkResult {
@@ -20,6 +21,7 @@ export interface BenchmarkResult {
   throttles?: number; // Only for sync API
   inputSizeBytes?: number; // Size of input JSONL data
   dataPoints: DataPoint[];
+  operationIds?: string[]; // Bulk operation IDs (only for bulk API)
 }
 
 export interface BenchmarkResults {
@@ -40,6 +42,7 @@ export class MetricsCollector {
   private bulkErrors = 0;
   private syncLastRecorded = 0;
   private bulkInputSizeBytes = 0;
+  private bulkOperationIds: string[] = [];
   private readonly targetDataPoints = 200; // Target number of data points to collect for sync
 
   constructor(
@@ -109,16 +112,22 @@ export class MetricsCollector {
   /**
    * Record a bulk operations data point (no sampling - bulk is already slow)
    */
-  recordBulk(resourcesCreated: number): void {
+  recordBulk(resourcesCreated: number, operationId?: string): void {
     if (this.bulkStartTime === null) {
       throw new Error("Bulk benchmark not started");
     }
 
-    this.bulkDataPoints.push({
+    const dataPoint: DataPoint = {
       timestamp: Date.now() - this.bulkStartTime,
       resourcesCreated,
       method: "bulk",
-    });
+    };
+
+    if (operationId) {
+      dataPoint.operationId = operationId;
+    }
+
+    this.bulkDataPoints.push(dataPoint);
   }
 
   /**
@@ -140,6 +149,13 @@ export class MetricsCollector {
    */
   recordBulkError(): void {
     this.bulkErrors++;
+  }
+
+  /**
+   * Set bulk operation IDs for reporting
+   */
+  setBulkOperationIds(operationIds: string[]): void {
+    this.bulkOperationIds = operationIds;
   }
 
   /**
@@ -182,7 +198,7 @@ export class MetricsCollector {
     const resourcesCreated = lastPoint.resourcesCreated;
     const resourcesPerSecond = (resourcesCreated / totalTimeMs) * 1000;
 
-    return {
+    const result: BenchmarkResult = {
       totalTimeMs,
       resourcesCreated,
       resourcesPerSecond,
@@ -190,6 +206,12 @@ export class MetricsCollector {
       inputSizeBytes: this.bulkInputSizeBytes,
       dataPoints: this.bulkDataPoints,
     };
+
+    if (this.bulkOperationIds.length > 0) {
+      result.operationIds = this.bulkOperationIds;
+    }
+
+    return result;
   }
 
   /**
@@ -210,8 +232,11 @@ export class MetricsCollector {
     const metricsPath = join(this.outputDir, "metrics.json");
     await writeFile(metricsPath, JSON.stringify(results, null, 2));
 
-    // Generate visualization chart
+    // Generate visualization chart (static image)
     await this.generateVisualization(results);
+
+    // Generate interactive HTML chart
+    await this.generateInteractiveChart(results);
 
     return results;
   }
@@ -355,5 +380,203 @@ export class MetricsCollector {
     // Save to file
     const chartPath = join(this.outputDir, "comparison.png");
     await writeFile(chartPath, buffer);
+  }
+
+  /**
+   * Generate interactive HTML chart with hover tooltips
+   */
+  private async generateInteractiveChart(results: BenchmarkResults): Promise<void> {
+    // Determine appropriate time unit based on max time
+    const maxTimeMs = Math.max(
+      results.sync?.totalTimeMs ?? 0,
+      results.bulk?.totalTimeMs ?? 0
+    );
+
+    const seconds = maxTimeMs / 1000;
+    const minutes = seconds / 60;
+    const hours = minutes / 60;
+
+    let timeDivisor: number;
+    let timeLabel: string;
+
+    if (hours >= 1) {
+      timeDivisor = 1000 * 60 * 60;
+      timeLabel = "Time (hours)";
+    } else if (minutes >= 1) {
+      timeDivisor = 1000 * 60;
+      timeLabel = "Time (minutes)";
+    } else {
+      timeDivisor = 1000;
+      timeLabel = "Time (seconds)";
+    }
+
+    // Prepare datasets for Chart.js
+    const datasets: any[] = [];
+
+    if (results.sync) {
+      datasets.push({
+        label: "Synchronous API",
+        data: results.sync.dataPoints.map((p) => ({
+          x: p.timestamp / timeDivisor,
+          y: p.resourcesCreated,
+        })),
+        borderColor: "rgb(54, 162, 235)",
+        backgroundColor: "rgba(54, 162, 235, 0.1)",
+        borderWidth: 2,
+      });
+    }
+
+    if (results.bulk) {
+      // Add data points with operation IDs for tooltips
+      const bulkData = results.bulk.dataPoints.map((p) => ({
+        x: p.timestamp / timeDivisor,
+        y: p.resourcesCreated,
+        operationId: p.operationId || "unknown",
+      }));
+
+      datasets.push({
+        label: "Bulk Operations API",
+        data: bulkData,
+        borderColor: "rgb(255, 99, 132)",
+        backgroundColor: "rgba(255, 99, 132, 0.1)",
+        borderWidth: 2,
+      });
+    }
+
+    // Build summary text
+    const summaryLines: string[] = [];
+    if (results.sync) {
+      summaryLines.push(
+        `Sync: ${results.sync.resourcesPerSecond.toFixed(2)} resources/sec`
+      );
+    }
+    if (results.bulk) {
+      summaryLines.push(
+        `Bulk: ${results.bulk.resourcesPerSecond.toFixed(2)} resources/sec`
+      );
+    }
+
+    const htmlContent = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Shopify API Benchmark - Interactive Chart</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+      margin: 0;
+      padding: 20px;
+      background: #f5f5f5;
+    }
+    .container {
+      max-width: 1400px;
+      margin: 0 auto;
+      background: white;
+      padding: 30px;
+      border-radius: 8px;
+      box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+    }
+    h1 {
+      color: #333;
+      margin-top: 0;
+    }
+    .subtitle {
+      color: #666;
+      font-size: 14px;
+      margin-bottom: 20px;
+    }
+    #chartContainer {
+      position: relative;
+      height: 600px;
+      margin-top: 20px;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>Shopify API Performance Benchmark</h1>
+    <div class="subtitle">${summaryLines.join(" | ")}</div>
+    <div id="chartContainer">
+      <canvas id="benchmarkChart"></canvas>
+    </div>
+  </div>
+
+  <script>
+    const ctx = document.getElementById('benchmarkChart').getContext('2d');
+    const chart = new Chart(ctx, {
+      type: 'line',
+      data: {
+        datasets: ${JSON.stringify(datasets)}
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: {
+          mode: 'nearest',
+          axis: 'x',
+          intersect: false
+        },
+        plugins: {
+          title: {
+            display: true,
+            text: 'Shopify API Performance Comparison',
+            font: {
+              size: 16
+            }
+          },
+          tooltip: {
+            callbacks: {
+              label: function(context) {
+                let label = context.dataset.label || '';
+                if (label) {
+                  label += ': ';
+                }
+                label += context.parsed.y + ' resources';
+
+                // Add operation ID for bulk operations
+                if (context.raw && context.raw.operationId) {
+                  const shortId = context.raw.operationId.split('/').pop() || context.raw.operationId;
+                  label += ' (Op ' + shortId + ')';
+                }
+
+                return label;
+              },
+              title: function(context) {
+                return '${timeLabel}: ' + context[0].parsed.x.toFixed(2);
+              }
+            }
+          },
+          legend: {
+            display: true,
+            position: 'top'
+          }
+        },
+        scales: {
+          x: {
+            type: 'linear',
+            title: {
+              display: true,
+              text: '${timeLabel}'
+            }
+          },
+          y: {
+            type: 'linear',
+            title: {
+              display: true,
+              text: 'Resources Created'
+            },
+            beginAtZero: true
+          }
+        }
+      }
+    });
+  </script>
+</body>
+</html>`;
+
+    const htmlPath = join(this.outputDir, "comparison.html");
+    await writeFile(htmlPath, htmlContent);
   }
 }

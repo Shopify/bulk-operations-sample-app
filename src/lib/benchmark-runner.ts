@@ -702,6 +702,10 @@ export class BenchmarkRunner {
 
     const operations = await queueManager.processChunks(chunks, mutationString, onEnqueueComplete);
 
+    // Collect operation IDs for reporting
+    const operationIds = operations.map(op => op.operationId);
+    this.metrics.setBulkOperationIds(operationIds);
+
     // Check for failures
     const summary = queueManager.getSummary();
     if (summary.failed > 0) {
@@ -735,8 +739,8 @@ export class BenchmarkRunner {
     resourceCount: number;
     bucketCount?: number;
   }): Promise<{
-    concurrent5: { totalTimeMs: number; resourcesCreated: number; errors: number };
-    single: { totalTimeMs: number; resourcesCreated: number; errors: number };
+    concurrent5: { totalTimeMs: number; resourcesCreated: number; errors: number; operationIds?: string[] };
+    single: { totalTimeMs: number; resourcesCreated: number; errors: number; operationIds?: string[] };
   }> {
     const { shop, workload, mutation, resourceCount, bucketCount } = config;
 
@@ -810,7 +814,7 @@ export class BenchmarkRunner {
     resourceCount: number,
     maxConcurrent: number,
     bucketCount?: number
-  ): Promise<{ totalTimeMs: number; resourcesCreated: number; errors: number }> {
+  ): Promise<{ totalTimeMs: number; resourcesCreated: number; errors: number; operationIds?: string[] }> {
     const workload = await this.createWorkload(workloadType, mutation, resourceCount, shop);
     const jsonlLines = workload.generateBulk();
 
@@ -899,7 +903,7 @@ export class BenchmarkRunner {
     }
 
     try {
-      await queueManager.processChunks(chunks, mutationString, () => {
+      const operations = await queueManager.processChunks(chunks, mutationString, () => {
         // Start spinner after all operations are enqueued
         spinner.start();
         updateInterval = setInterval(updateSpinner, 250);
@@ -917,10 +921,14 @@ export class BenchmarkRunner {
         )
       );
 
+      // Collect operation IDs
+      const operationIds = operations.map(op => op.operationId);
+
       return {
         totalTimeMs,
         resourcesCreated: summary.totalObjectsCreated,
         errors: summary.failed,
+        operationIds,
       };
     } catch (error) {
       if (updateInterval) {

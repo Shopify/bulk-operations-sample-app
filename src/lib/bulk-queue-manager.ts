@@ -281,7 +281,7 @@ export class BulkQueueManager {
             );
 
             if (this.metrics) {
-              this.metrics.recordBulk(totalCreated);
+              this.metrics.recordBulk(totalCreated, operationId);
             }
 
             if (this.sharedState) {

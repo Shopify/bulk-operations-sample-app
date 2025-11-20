@@ -206,7 +206,15 @@ program
         console.log(chalk.gray(`  Total time:        ${time.value} ${time.unit}`));
         console.log(chalk.gray(`  Resources created: ${results.bulk.resourcesCreated}`));
         console.log(chalk.gray(`  Rate:              ${results.bulk.resourcesPerSecond.toFixed(2)}/sec`));
-        console.log(chalk.gray(`  Errors:            ${results.bulk.errors}\n`));
+        console.log(chalk.gray(`  Errors:            ${results.bulk.errors}`));
+
+        if (results.bulk.operationIds && results.bulk.operationIds.length > 0) {
+          console.log(chalk.gray(`  Operation IDs:     ${results.bulk.operationIds.length} operation(s)`));
+          results.bulk.operationIds.forEach((id: string, index: number) => {
+            console.log(chalk.gray(`    ${index + 1}. ${id}`));
+          });
+        }
+        console.log();
       }
 
       if (results.sync && results.bulk) {
@@ -220,7 +228,8 @@ program
 
       console.log(chalk.gray(`\nResults saved to: ${output}`));
       console.log(chalk.gray(`  - metrics.json (raw data)`));
-      console.log(chalk.gray(`  - comparison.png (performance chart)\n`));
+      console.log(chalk.gray(`  - comparison.png (performance chart)`));
+      console.log(chalk.gray(`  - comparison.html (interactive chart)\n`));
 
       console.log(chalk.bold.green("✅ Benchmark completed!\n"));
     } catch (error) {
@@ -394,13 +403,29 @@ program
       console.log(chalk.gray(`  Total time:        ${formatTime(results.concurrent5.totalTimeMs)}`));
       console.log(chalk.gray(`  Resources created: ${results.concurrent5.resourcesCreated}`));
       console.log(chalk.gray(`  Rate:              ${(results.concurrent5.resourcesCreated / (results.concurrent5.totalTimeMs / 1000)).toFixed(2)}/sec`));
-      console.log(chalk.gray(`  Errors:            ${results.concurrent5.errors}\n`));
+      console.log(chalk.gray(`  Errors:            ${results.concurrent5.errors}`));
+
+      if (results.concurrent5.operationIds && results.concurrent5.operationIds.length > 0) {
+        console.log(chalk.gray(`  Operation IDs:     ${results.concurrent5.operationIds.length} operation(s)`));
+        results.concurrent5.operationIds.forEach((id: string, index: number) => {
+          console.log(chalk.gray(`    ${index + 1}. ${id}`));
+        });
+      }
+      console.log();
 
       console.log(chalk.bold("1 Single Operation:"));
       console.log(chalk.gray(`  Total time:        ${formatTime(results.single.totalTimeMs)}`));
       console.log(chalk.gray(`  Resources created: ${results.single.resourcesCreated}`));
       console.log(chalk.gray(`  Rate:              ${(results.single.resourcesCreated / (results.single.totalTimeMs / 1000)).toFixed(2)}/sec`));
-      console.log(chalk.gray(`  Errors:            ${results.single.errors}\n`));
+      console.log(chalk.gray(`  Errors:            ${results.single.errors}`));
+
+      if (results.single.operationIds && results.single.operationIds.length > 0) {
+        console.log(chalk.gray(`  Operation IDs:     ${results.single.operationIds.length} operation(s)`));
+        results.single.operationIds.forEach((id: string, index: number) => {
+          console.log(chalk.gray(`    ${index + 1}. ${id}`));
+        });
+      }
+      console.log();
 
       const speedup = results.single.totalTimeMs / results.concurrent5.totalTimeMs;
       const winner = speedup > 1 ? "5 Concurrent" : "1 Single";
@@ -412,6 +437,83 @@ program
       console.log(chalk.bold.green("✅ Concurrency benchmark completed!\n"));
     } catch (error) {
       console.error(chalk.red("\n❌ Benchmark failed:"));
+      console.error(error);
+      process.exit(1);
+    }
+  });
+
+program
+  .command("generate-input")
+  .description("Generate JSONL input file for bulk operations")
+  .option(
+    "--mutation <type>",
+    "Mutation type: productCreate, metafieldsSet",
+    "productCreate"
+  )
+  .option(
+    "--count <number>",
+    "Number of resources to generate",
+    "100"
+  )
+  .option(
+    "--output <path>",
+    "Output file path for the JSONL",
+    "./bulk-input.jsonl"
+  )
+  .option(
+    "--product-id <id>",
+    "Product ID for metafieldsSet mutations (required for metafieldsSet)"
+  )
+  .action(async (options) => {
+    const { mutation, count, output, productId } = options;
+
+    const resourceCount = parseInt(count, 10);
+    if (isNaN(resourceCount) || resourceCount <= 0) {
+      console.error(chalk.red("\nError: --count must be a positive number\n"));
+      process.exit(1);
+    }
+
+    console.log(chalk.bold.cyan("\n📝 Generating JSONL Input\n"));
+    console.log(chalk.gray(`Mutation:    ${mutation}`));
+    console.log(chalk.gray(`Count:       ${resourceCount}`));
+    console.log(chalk.gray(`Output:      ${output}\n`));
+
+    try {
+      const { writeFile } = await import("fs/promises");
+      const { ProductWorkload } = await import("./workloads/product-workload.js");
+      const { MetafieldWorkload } = await import("./workloads/metafield-workload.js");
+
+      let jsonlLines: string[];
+
+      if (mutation === "productCreate") {
+        const workload = new ProductWorkload(resourceCount);
+        jsonlLines = workload.generateBulk();
+        console.log(chalk.green(`✓ Generated ${jsonlLines.length} product inputs`));
+      } else if (mutation === "metafieldsSet") {
+        if (!productId) {
+          console.error(chalk.red("\nError: --product-id is required for metafieldsSet\n"));
+          console.error(chalk.gray("Example: gid://shopify/Product/1234567890\n"));
+          process.exit(1);
+        }
+
+        const workload = new MetafieldWorkload(resourceCount, productId, 25);
+        jsonlLines = workload.generateBulk();
+        console.log(chalk.green(`✓ Generated ${jsonlLines.length} metafield operations (${resourceCount} total metafields)`));
+      } else {
+        console.error(chalk.red(`\nError: Unsupported mutation type: ${mutation}\n`));
+        console.error(chalk.gray("Supported types: productCreate, metafieldsSet\n"));
+        process.exit(1);
+      }
+
+      // Write to file
+      const jsonlContent = jsonlLines.join("\n") + "\n";
+      await writeFile(output, jsonlContent, "utf-8");
+
+      console.log(chalk.green(`✓ Wrote ${jsonlLines.length} lines to ${output}`));
+      console.log(chalk.gray(`File size: ${(jsonlContent.length / 1024).toFixed(2)} KB\n`));
+      console.log(chalk.bold.green("✅ JSONL input file generated!\n"));
+    } catch (error) {
+      console.error(chalk.red("\n❌ Failed to generate input:"));
       console.error(error);
       process.exit(1);
     }
