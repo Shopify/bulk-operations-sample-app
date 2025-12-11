@@ -2,7 +2,7 @@
  * Multi-shop authentication management using @shopify/shopify-api
  */
 
-import { shopifyApi, LATEST_API_VERSION, Session } from "@shopify/shopify-api";
+import { shopifyApi, Session, type ApiVersion } from "@shopify/shopify-api";
 import "@shopify/shopify-api/adapters/node";
 import type { ShopCredentials } from "../types/index.js";
 import { readFile } from "node:fs/promises";
@@ -139,7 +139,7 @@ export class ShopifyAuth {
         config?.apiSecretKey ?? process.env["SHOPIFY_API_SECRET"] ?? "not-needed-for-cli",
       scopes: ["read_products", "write_products", "read_customers", "write_customers"],
       hostName: config?.hostName ?? process.env["SHOPIFY_HOST_NAME"] ?? "localhost:3000",
-      apiVersion: (config?.apiVersion as typeof LATEST_API_VERSION) ?? "2026-01",
+      apiVersion: (config?.apiVersion as ApiVersion) ?? "2026-01",
       isEmbeddedApp: false,
       // Note: We do NOT set isCustomStoreApp or adminApiAccessToken here
       // because we manage per-shop tokens dynamically via customAppSession()
@@ -177,30 +177,23 @@ export class ShopifyAuth {
   /**
    * Create a GraphQL client for a shop
    */
-  async getGraphQLClient(shop: string, forceCanary: boolean = false): Promise<{
+  async getGraphQLClient(shop: string): Promise<{
     query: <T>(query: string, variables?: Record<string, unknown>) => Promise<T>;
     mutate: <T>(mutation: string, variables?: Record<string, unknown>, extraHeaders?: Record<string, string>) => Promise<T>;
   }> {
     const session = await this.getSession(shop);
     const client = new this.shopifyApi.clients.Graphql({ session });
 
-    // Default headers - only add canary header if explicitly requested
-    const defaultHeaders: Record<string, string> = {};
-    if (forceCanary) {
-      defaultHeaders["Shopify-Force-Canary"] = "unstable";
-    }
-
     const debug = this.debug;
 
     return {
       query: async <T>(query: string, variables?: Record<string, unknown>): Promise<T> => {
         const options = variables
-          ? { variables, headers: defaultHeaders }
-          : { headers: defaultHeaders };
+          ? { variables }
+          : {};
 
         if (debug) {
           console.log('\n🔍 Debug: GraphQL Query Request');
-          console.log('  Headers:', JSON.stringify(defaultHeaders, null, 2));
           console.log('  Query:', query);
           console.log('  Variables:', variables ? JSON.stringify(variables, null, 2) : 'none\n');
         }
@@ -217,15 +210,15 @@ export class ShopifyAuth {
         return response.data as T;
       },
       mutate: async <T>(mutation: string, variables?: Record<string, unknown>, extraHeaders?: Record<string, string>): Promise<T> => {
-        // Merge default headers with any extra headers provided
-        const headers = { ...defaultHeaders, ...extraHeaders };
         const options = variables
-          ? { variables, headers }
-          : { headers };
+          ? { variables, headers: extraHeaders }
+          : { headers: extraHeaders };
 
         if (debug) {
           console.log('\n🔍 Debug: GraphQL Mutation Request');
-          console.log('  Headers:', JSON.stringify(headers, null, 2));
+          if (extraHeaders) {
+            console.log('  Headers:', JSON.stringify(extraHeaders, null, 2));
+          }
           console.log('  Mutation:', mutation.substring(0, 200) + '...');
           console.log('  Variables:', variables ? JSON.stringify(variables).substring(0, 200) + '...' : 'none\n');
         }

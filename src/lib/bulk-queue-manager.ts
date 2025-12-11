@@ -16,7 +16,7 @@ export interface BulkQueueConfig {
   maxConcurrent: number; // Shopify limit: 5
   maxFileSizeBytes: number; // Target: ~100MB
   pollIntervalMs: number; // How often to check for free slots
-  bucketCount?: number; // Optional bucket count for canary routing
+  bucketCount?: number; // Optional bucket count for bulk operations
   mutation?: string; // Mutation type for calculating actual resource counts
 }
 
@@ -148,8 +148,7 @@ export class BulkQueueManager {
 
     // Start bulk operation (without polling) - use auth client with headers
     const auth = (this.bulkOps as any).auth;
-    const forceCanary = (this.bulkOps as any).forceCanary;
-    const graphqlClient = await auth.getGraphQLClient(this.config.shop, forceCanary);
+    const graphqlClient = await auth.getGraphQLClient(this.config.shop);
 
     const bulkMutation = `
       mutation bulkOperationRunMutation($mutation: String!, $stagedUploadPath: String!) {

@@ -44,8 +44,7 @@ export class BenchmarkRunner {
     private readonly auth: ShopifyAuth,
     private readonly bulkOps: BulkOperationManager,
     private readonly metrics: MetricsCollector,
-    private readonly debug: boolean = false,
-    private readonly forceCanary: boolean = false
+    private readonly debug: boolean = false
   ) {}
 
   /**
@@ -223,7 +222,7 @@ export class BenchmarkRunner {
     const spinner = ora("Creating test product for metafield benchmark...").start();
 
     try {
-      const client = await this.auth.getGraphQLClient(shop, this.forceCanary);
+      const client = await this.auth.getGraphQLClient(shop);
 
       const mutation = `
         mutation productCreate($input: ProductInput!) {
@@ -306,7 +305,7 @@ export class BenchmarkRunner {
   ): Promise<void> {
     this.metrics.startSync();
 
-    const client = await this.auth.getGraphQLClient(shop, this.forceCanary);
+    const client = await this.auth.getGraphQLClient(shop);
     const rateLimiter = new RateLimiter();
 
     let created = 0;
@@ -648,7 +647,7 @@ export class BenchmarkRunner {
       mutation, // Pass mutation type for accurate resource counting
     };
 
-    // Add bucket count if provided (for canary routing)
+    // Add bucket count if provided
     if (bucketCount !== undefined) {
       config.bucketCount = bucketCount;
     }

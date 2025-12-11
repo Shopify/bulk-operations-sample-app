@@ -75,9 +75,8 @@ program
     "--bucket-count <number>",
     "Bucket count for bulk operations"
   )
-  .option("--canary", "Force routing to canary environment", false)
   .action(async (options) => {
-    const { shop, workload, mutation, count, methods, output, debug, credentials, bucketCount, canary } = options;
+    const { shop, workload, mutation, count, methods, output, debug, credentials, bucketCount } = options;
 
     // Validate required options
     if (!shop) {
@@ -144,14 +143,13 @@ program
     }
 
     // Initialize benchmark components
-    const bulkOps = new BulkOperationManager(auth, debug, canary);
+    const bulkOps = new BulkOperationManager(auth, debug);
     const metricsCollector = new MetricsCollector(output, resourceCount);
     const benchmarkRunner = new BenchmarkRunner(
       auth,
       bulkOps,
       metricsCollector,
-      debug,
-      canary
+      debug
     );
 
     // Run benchmarks
@@ -248,9 +246,8 @@ program
     "Path to credentials file (default: ~/.shopify-bulk-operations/credentials.json)"
   )
   .option("--debug", "Enable debug logging", false)
-  .option("--canary", "Force routing to canary environment", false)
   .action(async (options) => {
-    const { shop, credentials, debug, canary } = options;
+    const { shop, credentials, debug } = options;
 
     console.log(chalk.bold.cyan("\n🔍 Checking Running Bulk Operations\n"));
     console.log(chalk.gray(`Shop: ${shop}\n`));
@@ -260,7 +257,7 @@ program
     const auth = new ShopifyAuth(credentialStore, { debug });
 
     // Initialize bulk ops manager
-    const bulkOps = new BulkOperationManager(auth, debug, canary);
+    const bulkOps = new BulkOperationManager(auth, debug);
 
     try {
       const running = await bulkOps.getRunningBulkOperations(shop);
@@ -313,9 +310,8 @@ program
     "--bucket-count <number>",
     "Bucket count for bulk operations"
   )
-  .option("--canary", "Force routing to canary environment", false)
   .action(async (options) => {
-    const { shop, workload, mutation, count, debug, credentials, bucketCount, canary } = options;
+    const { shop, workload, mutation, count, debug, credentials, bucketCount } = options;
 
     const resourceCount = parseInt(count, 10);
     if (isNaN(resourceCount) || resourceCount <= 0) {
@@ -355,14 +351,13 @@ program
     }
 
     // Initialize benchmark components
-    const bulkOps = new BulkOperationManager(auth, debug, canary);
+    const bulkOps = new BulkOperationManager(auth, debug);
     const metricsCollector = new MetricsCollector("./benchmark-results", resourceCount);
     const benchmarkRunner = new BenchmarkRunner(
       auth,
       bulkOps,
       metricsCollector,
-      debug,
-      canary
+      debug
     );
 
     try {

@@ -12,7 +12,7 @@ A production-ready TypeScript benchmarking tool for comparing Shopify's **Bulk O
 - ✅ **Accurate Resource Counting**: Proper handling of batch operations (25 metafields per operation)
 - ✅ **Intelligent Chunking**: Automatic optimization for 5 concurrent operation slots
 - ✅ **Error Handling**: Comprehensive validation with ID verification
-- ✅ **Canary Routing**: Test experimental Shopify features
+- ✅ **Bucket Count Configuration**: Tune bulk operation parallelism
 - ✅ **Type-Safe**: Strict TypeScript with full type coverage
 
 ## Quick Start
@@ -104,7 +104,6 @@ npm run benchmark -- run \
 - `--methods <methods>` - `sync`, `bulk`, or `both` (default: both)
 - `--output <path>` - Output directory (default: ./benchmark-results)
 - `--bucket-count <number>` - Bucket count for bulk operations (experimental)
-- `--canary` - Route to canary environment
 - `--debug` - Enable debug logging
 - `--credentials <path>` - Custom credentials file path
 
@@ -123,7 +122,6 @@ npm run benchmark -- concurrency \
 - `--mutation <type>` - Mutation type (default: productCreate)
 - `--count <number>` - Resources per test (default: 1000)
 - `--bucket-count <number>` - Bucket count (experimental)
-- `--canary` - Route to canary environment
 - `--debug` - Enable debug logging
 
 ### List Running Operations
@@ -301,12 +299,6 @@ Benchmarks create REAL resources in your shop:
 ```
 
 ## Advanced Features
-
-### Canary Routing
-Test against Shopify's canary environment:
-```bash
-npm run benchmark -- run --shop test-shop.myshopify.com --canary
-```
 
 ### Bucket Count Configuration
 For Shopify staff testing parallel processing:

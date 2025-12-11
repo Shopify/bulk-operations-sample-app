@@ -52,7 +52,6 @@ npm run benchmark -- run \
 - `--methods <methods>` - Methods to test: `sync`, `bulk`, or `both` (default: both)
 - `--output <path>` - Output directory for results (default: ./benchmark-results)
 - `--bucket-count <number>` - Bucket count for bulk operations (experimental, for Shopify staff)
-- `--canary` - Route to canary environment (default: false)
 - `--debug` - Enable debug logging (default: false)
 - `--credentials <path>` - Custom credentials file path
 
@@ -72,7 +71,6 @@ Measures the performance improvement from running 5 concurrent bulk operations v
 - `--mutation <type>` - Mutation type: `productCreate` or `metafieldsSet` (default: productCreate)
 - `--count <number>` - Number of resources to create per test (default: 1000)
 - `--bucket-count <number>` - Bucket count for bulk operations (experimental)
-- `--canary` - Route to canary environment (default: false)
 - `--debug` - Enable debug logging (default: false)
 
 ### List Running Operations
@@ -282,12 +280,6 @@ After benchmarking, delete test resources:
 ```
 
 ## Advanced Features
-
-### Canary Routing
-Test against Shopify's canary environment:
-```bash
-npm run benchmark -- run --shop test-shop.myshopify.com --canary
-```
 
 ### Bucket Count Configuration
 For Shopify staff testing parallel processing:
