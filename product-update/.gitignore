@@ -1,0 +1,36 @@
+# Dependencies
+node_modules
+
+# Build output
+/dist
+/build
+
+# Environment variables
+.env
+.env.*
+
+# Credentials
+credentials.json
+
+# Output directories
+/benchmark-results
+
+#Data files
+data/*
+
+# IDE
+.DS_Store
+*.swp
+*.swo
+*~
+
+# TypeScript
+*.tsbuildinfo
+
+# Logs
+*.log
+npm-debug.log*
+
+# Internal testing (do not commit)
+scripts/performance-test.ts
+performance-test-results.json
