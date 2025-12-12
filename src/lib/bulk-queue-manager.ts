@@ -113,6 +113,15 @@ export class BulkQueueManager {
   }
 
   /**
+   * Check if there are any operations still pending or running
+   */
+  hasIncompleteOperations(): boolean {
+    return Array.from(this.operations.values()).some(
+      (op) => op.status === "running" || op.status === "queued"
+    );
+  }
+
+  /**
    * Wait for a free slot (running count < maxConcurrent)
    */
   async waitForFreeSlot(): Promise<void> {
@@ -235,10 +244,12 @@ export class BulkQueueManager {
     onEnqueueComplete?: () => void
   ): Promise<QueuedOperation[]> {
     let enqueuingComplete = false;
+    const totalChunks = chunks.length;
 
     // Start polling in background while enqueueing
     const pollingPromise = (async () => {
-      while (!enqueuingComplete || this.getLocalRunningCount() > 0) {
+      // Keep polling until all chunks are enqueued AND all operations are complete
+      while (!enqueuingComplete || this.hasIncompleteOperations() || this.operations.size < totalChunks) {
         await new Promise((resolve) => setTimeout(resolve, this.config.pollIntervalMs));
 
         // Skip polling if no operations tracked yet
@@ -334,15 +345,17 @@ export class BulkQueueManager {
     })();
 
     // Enqueue all chunks
+    let spinnerStarted = false;
     for (const chunk of chunks) {
       await this.enqueueChunk(chunk, mutation);
+
+      // Start spinner after first chunk is enqueued
+      if (!spinnerStarted && onEnqueueComplete) {
+        onEnqueueComplete();
+        spinnerStarted = true;
+      }
     }
     enqueuingComplete = true;
-
-    // Notify that enqueueing is complete (spinner can start now)
-    if (onEnqueueComplete) {
-      onEnqueueComplete();
-    }
 
     // Wait for polling to complete
     await pollingPromise;

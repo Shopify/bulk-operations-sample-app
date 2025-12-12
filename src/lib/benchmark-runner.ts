@@ -100,7 +100,7 @@ export class BenchmarkRunner {
       bulkOperations: new Map<string, { chunkIndex: number; status: string; objectCount: number }>(),
       syncCreated: 0,
       syncTotal: resourceCount,
-      syncConcurrency: 100,
+      syncConcurrency: 120,
       syncThrottles: 0,
       syncRateLimitUtilization: 100,
       mode: "bulk" as "bulk" | "sync",
@@ -513,7 +513,7 @@ export class BenchmarkRunner {
     rateLimiter: RateLimiter,
     sharedState: SharedBenchmarkState
   ): Promise<void> {
-    let concurrency = 100; // Start aggressive to consume burst capacity
+    let concurrency = 120; // Start aggressive to consume burst capacity
     const MIN_CONCURRENCY = 10;
     const MAX_CONCURRENCY = 500; // Allow very high concurrency
 
@@ -554,6 +554,12 @@ export class BenchmarkRunner {
       sharedState.syncRateLimitUtilization = rateLimiter.getUtilizationPercent();
 
       if (signal === "increase" && concurrency < MAX_CONCURRENCY) {
+        // Don't increase if rate limit is in the sweet spot (1-2%)
+        const utilization = sharedState.syncRateLimitUtilization;
+        if (utilization >= 1 && utilization <= 2) {
+          return; // Already at optimal concurrency
+        }
+
         // Check if we've waited long enough since last increase
         if (now - lastIncrease >= INCREASE_COOLDOWN) {
           // Increase by 5

@@ -221,7 +221,7 @@ program
         const percentage = Math.abs((1 - speedup) * 100).toFixed(1);
 
         console.log(chalk.bold.green(`Winner: ${winner}`));
-        console.log(chalk.gray(`  ${winner} was ${percentage}% ${speedup > 1 ? "faster" : "slower"}\n`));
+        console.log(chalk.gray(`  ${winner} was ${percentage}% faster\n`));
       }
 
       console.log(chalk.gray(`\nResults saved to: ${output}`));
@@ -427,7 +427,7 @@ program
       const percentage = Math.abs((1 - speedup) * 100).toFixed(1);
 
       console.log(chalk.bold.green(`Winner: ${winner}`));
-      console.log(chalk.gray(`  ${winner} was ${percentage}% ${speedup > 1 ? "faster" : "slower"}\n`));
+      console.log(chalk.gray(`  ${winner} was ${percentage}% faster\n`));
 
       console.log(chalk.bold.green("✅ Concurrency benchmark completed!\n"));
     } catch (error) {
