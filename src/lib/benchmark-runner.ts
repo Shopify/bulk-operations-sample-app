@@ -554,9 +554,9 @@ export class BenchmarkRunner {
       sharedState.syncRateLimitUtilization = rateLimiter.getUtilizationPercent();
 
       if (signal === "increase" && concurrency < MAX_CONCURRENCY) {
-        // Don't increase if rate limit is in the sweet spot (1-2%)
+        // Don't increase if rate limit is in the sweet spot (0-5%)
         const utilization = sharedState.syncRateLimitUtilization;
-        if (utilization >= 1 && utilization <= 2) {
+        if (utilization >= 0 && utilization <= 5) {
           return; // Already at optimal concurrency
         }
 

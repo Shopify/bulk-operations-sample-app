@@ -30,6 +30,51 @@ function formatTime(ms: number): { value: string; unit: string; unitLong: string
   }
 }
 
+/**
+ * Parse header strings into a Record<string, string>
+ * Format: "Header-Name: value" or "Header-Name=value"
+ */
+function parseHeaders(headerStrings: string[] | undefined): Record<string, string> {
+  if (!headerStrings || headerStrings.length === 0) {
+    return {};
+  }
+
+  const headers: Record<string, string> = {};
+  for (const header of headerStrings) {
+    // Support both "Key: Value" and "Key=Value" formats
+    const colonIndex = header.indexOf(":");
+    const equalsIndex = header.indexOf("=");
+
+    let separatorIndex: number;
+    if (colonIndex === -1 && equalsIndex === -1) {
+      console.warn(chalk.yellow(`Warning: Invalid header format "${header}". Use "Header-Name: value" or "Header-Name=value"`));
+      continue;
+    } else if (colonIndex === -1) {
+      separatorIndex = equalsIndex;
+    } else if (equalsIndex === -1) {
+      separatorIndex = colonIndex;
+    } else {
+      separatorIndex = Math.min(colonIndex, equalsIndex);
+    }
+
+    const key = header.substring(0, separatorIndex).trim();
+    const value = header.substring(separatorIndex + 1).trim();
+
+    if (key && value) {
+      headers[key] = value;
+    }
+  }
+
+  return headers;
+}
+
+/**
+ * Collect multiple --header options into an array
+ */
+function collectHeaders(value: string, previous: string[]): string[] {
+  return previous.concat([value]);
+}
+
 const program = new Command();
 
 program
@@ -75,8 +120,15 @@ program
     "--bucket-count <number>",
     "Bucket count for bulk operations"
   )
+  .option(
+    "--header <header>",
+    "Custom header (can be used multiple times, format: 'Header-Name: value')",
+    collectHeaders,
+    []
+  )
   .action(async (options) => {
-    const { shop, workload, mutation, count, methods, output, debug, credentials, bucketCount } = options;
+    const { shop, workload, mutation, count, methods, output, debug, credentials, bucketCount, header } = options;
+    const customHeaders = parseHeaders(header);
 
     // Validate required options
     if (!shop) {
@@ -109,11 +161,15 @@ program
     console.log(chalk.gray(`Mutation:    ${mutation}`));
     console.log(chalk.gray(`Count:       ${resourceCount} resources per method`));
     console.log(chalk.gray(`Methods:     ${enableSync ? "Sync" : ""}${enableSync && enableBulk ? " + " : ""}${enableBulk ? "Bulk" : ""}`));
-    console.log(chalk.gray(`Output:      ${output}\n`));
+    console.log(chalk.gray(`Output:      ${output}`));
+    if (Object.keys(customHeaders).length > 0) {
+      console.log(chalk.gray(`Headers:     ${Object.entries(customHeaders).map(([k, v]) => `${k}: ${v}`).join(", ")}`));
+    }
+    console.log();
 
     // Initialize auth
     const credentialStore = new FileCredentialStore(credentials);
-    const auth = new ShopifyAuth(credentialStore, { debug });
+    const auth = new ShopifyAuth(credentialStore, { debug, customHeaders });
 
     // Validate credentials
     const validateSpinner = ora("Validating credentials...").start();
@@ -246,15 +302,22 @@ program
     "Path to credentials file (default: ~/.shopify-bulk-operations/credentials.json)"
   )
   .option("--debug", "Enable debug logging", false)
+  .option(
+    "--header <header>",
+    "Custom header (can be used multiple times, format: 'Header-Name: value')",
+    collectHeaders,
+    []
+  )
   .action(async (options) => {
-    const { shop, credentials, debug } = options;
+    const { shop, credentials, debug, header } = options;
+    const customHeaders = parseHeaders(header);
 
     console.log(chalk.bold.cyan("\n🔍 Checking Running Bulk Operations\n"));
     console.log(chalk.gray(`Shop: ${shop}\n`));
 
     // Initialize auth
     const credentialStore = new FileCredentialStore(credentials);
-    const auth = new ShopifyAuth(credentialStore, { debug });
+    const auth = new ShopifyAuth(credentialStore, { debug, customHeaders });
 
     // Initialize bulk ops manager
     const bulkOps = new BulkOperationManager(auth, debug);
@@ -310,8 +373,15 @@ program
     "--bucket-count <number>",
     "Bucket count for bulk operations"
   )
+  .option(
+    "--header <header>",
+    "Custom header (can be used multiple times, format: 'Header-Name: value')",
+    collectHeaders,
+    []
+  )
   .action(async (options) => {
-    const { shop, workload, mutation, count, debug, credentials, bucketCount } = options;
+    const { shop, workload, mutation, count, debug, credentials, bucketCount, header } = options;
+    const customHeaders = parseHeaders(header);
 
     const resourceCount = parseInt(count, 10);
     if (isNaN(resourceCount) || resourceCount <= 0) {
@@ -328,7 +398,7 @@ program
 
     // Initialize auth
     const credentialStore = new FileCredentialStore(credentials);
-    const auth = new ShopifyAuth(credentialStore, { debug });
+    const auth = new ShopifyAuth(credentialStore, { debug, customHeaders });
 
     // Validate credentials
     const validateSpinner = ora("Validating credentials...").start();

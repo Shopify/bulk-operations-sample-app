@@ -115,6 +115,7 @@ export class ShopifyAuth {
   private readonly shopifyApi: ReturnType<typeof shopifyApi>;
   private readonly sessions: Map<string, Session>;
   private readonly debug: boolean;
+  private readonly customHeaders: Record<string, string>;
 
   constructor(
     credentialStore?: CredentialStore,
@@ -124,11 +125,13 @@ export class ShopifyAuth {
       hostName?: string;
       apiVersion?: string;
       debug?: boolean;
+      customHeaders?: Record<string, string>;
     }
   ) {
     this.credentialStore = credentialStore ?? new EnvCredentialStore();
     this.sessions = new Map();
     this.debug = config?.debug ?? false;
+    this.customHeaders = config?.customHeaders ?? {};
 
     // Initialize shopifyApi without isCustomStoreApp since we manage tokens per-shop
     // We'll create sessions manually with customAppSession()
@@ -185,15 +188,21 @@ export class ShopifyAuth {
     const client = new this.shopifyApi.clients.Graphql({ session });
 
     const debug = this.debug;
+    const customHeaders = this.customHeaders;
 
     return {
       query: async <T>(query: string, variables?: Record<string, unknown>): Promise<T> => {
+        // Merge custom headers with any request-specific options
+        const headers = Object.keys(customHeaders).length > 0 ? customHeaders : undefined;
         const options = variables
-          ? { variables }
-          : {};
+          ? { variables, headers }
+          : headers ? { headers } : {};
 
         if (debug) {
           console.log('\n🔍 Debug: GraphQL Query Request');
+          if (headers) {
+            console.log('  Headers:', JSON.stringify(headers, null, 2));
+          }
           console.log('  Query:', query);
           console.log('  Variables:', variables ? JSON.stringify(variables, null, 2) : 'none\n');
         }
@@ -210,14 +219,17 @@ export class ShopifyAuth {
         return response.data as T;
       },
       mutate: async <T>(mutation: string, variables?: Record<string, unknown>, extraHeaders?: Record<string, string>): Promise<T> => {
+        // Merge custom headers with extra headers (extra headers take precedence)
+        const mergedHeaders = { ...customHeaders, ...extraHeaders };
+        const headers = Object.keys(mergedHeaders).length > 0 ? mergedHeaders : undefined;
         const options = variables
-          ? { variables, headers: extraHeaders }
-          : { headers: extraHeaders };
+          ? { variables, headers }
+          : headers ? { headers } : {};
 
         if (debug) {
           console.log('\n🔍 Debug: GraphQL Mutation Request');
-          if (extraHeaders) {
-            console.log('  Headers:', JSON.stringify(extraHeaders, null, 2));
+          if (headers) {
+            console.log('  Headers:', JSON.stringify(headers, null, 2));
           }
           console.log('  Mutation:', mutation.substring(0, 200) + '...');
           console.log('  Variables:', variables ? JSON.stringify(variables).substring(0, 200) + '...' : 'none\n');
