@@ -1,0 +1,86 @@
+import { formatElapsed } from "../lib/colors";
+
+interface ProgressBarProps {
+  label: string;
+  completed: number;
+  total: number;
+  done: boolean;
+  startedAt: number;
+  finishedAt?: number;
+  color: string;
+  status?: string;
+  errors?: number;
+  /** Current parallel concurrency (sync only) */
+  concurrency?: number;
+  /** Number of throttle events (sync only) */
+  throttles?: number;
+}
+
+export function ProgressBar({
+  label,
+  completed,
+  total,
+  done,
+  startedAt,
+  finishedAt,
+  color,
+  status,
+  errors,
+  concurrency,
+  throttles,
+}: ProgressBarProps) {
+  const percent = total > 0 ? Math.min(100, (completed / total) * 100) : 0;
+  const elapsed = ((finishedAt || Date.now()) - startedAt) / 1000;
+  const rate = elapsed > 0 ? completed / elapsed : 0;
+
+  return (
+    <div style={{ marginBottom: "16px" }}>
+      <div
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          marginBottom: "8px",
+        }}
+      >
+        <s-stack direction="inline" gap="base" align-items="center">
+          <s-text type="strong">{label}</s-text>
+          {done ? (
+            <s-badge tone="success">Complete</s-badge>
+          ) : (
+            <s-badge tone="info">
+              {status || "Running"}
+            </s-badge>
+          )}
+          {errors ? <s-badge tone="critical">{errors} errors</s-badge> : null}
+          {concurrency !== undefined && !done && (
+            <s-badge>{concurrency} parallel</s-badge>
+          )}
+          {throttles ? <s-badge tone="warning">{throttles} throttled</s-badge> : null}
+        </s-stack>
+        <s-text color="subdued">
+          {completed}/{total} products &middot; {rate.toFixed(1)}/sec &middot;{" "}
+          {formatElapsed(elapsed)}
+        </s-text>
+      </div>
+      <div
+        style={{
+          height: "8px",
+          borderRadius: "4px",
+          backgroundColor: "var(--p-color-bg-surface-secondary, #e4e5e7)",
+          overflow: "hidden",
+        }}
+      >
+        <div
+          style={{
+            height: "100%",
+            width: `${percent}%`,
+            backgroundColor: color,
+            borderRadius: "4px",
+            transition: "width 0.3s ease",
+          }}
+        />
+      </div>
+    </div>
+  );
+}

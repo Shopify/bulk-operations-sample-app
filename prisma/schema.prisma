@@ -32,3 +32,28 @@ model Session {
   refreshToken        String?
   refreshTokenExpires DateTime?
 }
+
+model Benchmark {
+  id                  String   @id @default(uuid())
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+  status              String   @default("running") // running, completed, failed
+  productCount        Int
+  variantsPerProduct  Int
+  syncCompleted       Int      @default(0)
+  syncTotal           Int
+  syncErrors          Int      @default(0)
+  syncDuration        Int      @default(0) // milliseconds
+  syncAvgConcurrency  Float    @default(0)
+  syncThrottles       Int      @default(0)
+  bulkCompleted       Int      @default(0)
+  bulkTotal           Int
+  bulkStatus          String   @default("PREPARING")
+  bulkDuration        Int      @default(0) // milliseconds
+  bulkError           String?
+  bulkOperationCount  Int      @default(0)
+  bulkOperations      String   @default("[]") // JSON string of BulkSubOperation[]
+  timeline            String   @default("[]") // JSON string of TimelinePoint[]
+  winner              String   @default("pending") // pending, sync, bulk, unknown
+  speedup             Float    @default(0) // ratio
+}

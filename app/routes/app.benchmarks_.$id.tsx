@@ -1,0 +1,95 @@
+import type { LoaderFunctionArgs, HeadersFunction } from "react-router";
+import { useLoaderData, redirect } from "react-router";
+import { data } from "react-router";
+import { boundary } from "@shopify/shopify-app-react-router/server";
+import { authenticate } from "../shopify.server";
+import { getBenchmarkById } from "../lib/benchmark-db.server";
+import { BenchmarkResults } from "../components/BenchmarkResults";
+import type { BenchmarkResultsData } from "../components/BenchmarkResults";
+
+export const loader = async ({ request, params }: LoaderFunctionArgs) => {
+  await authenticate.admin(request);
+  const { id } = params;
+
+  if (!id) {
+    throw data({ error: "Missing benchmark id" }, { status: 400 });
+  }
+
+  const benchmark = await getBenchmarkById(id);
+
+  if (!benchmark) {
+    throw data({ error: "Benchmark not found" }, { status: 404 });
+  }
+
+  // Running benchmarks have no results — redirect to home page which shows live progress
+  if (benchmark.status === "running") {
+    throw redirect("/app");
+  }
+
+  // Parse JSON fields
+  const bulkOperations = JSON.parse(benchmark.bulkOperations || "[]");
+  const timeline = JSON.parse(benchmark.timeline || "[]");
+
+  // Transform to BenchmarkResultsData shape
+  const resultsData: BenchmarkResultsData = {
+    config: {
+      productCount: benchmark.productCount,
+      variantsPerProduct: benchmark.variantsPerProduct,
+    },
+    startedAt: new Date(benchmark.createdAt).getTime(),
+    sync: {
+      completed: benchmark.syncCompleted,
+      total: benchmark.syncTotal,
+      errors: benchmark.syncErrors,
+      done: true,
+      startedAt: 0,
+      finishedAt: benchmark.syncDuration,
+      concurrency: benchmark.syncAvgConcurrency,
+      avgConcurrency: benchmark.syncAvgConcurrency,
+      throttles: benchmark.syncThrottles,
+    },
+    bulk: {
+      completed: benchmark.bulkCompleted,
+      total: benchmark.bulkTotal,
+      status: benchmark.bulkStatus,
+      done: true,
+      startedAt: 0,
+      finishedAt: benchmark.bulkDuration,
+      error: benchmark.bulkError || undefined,
+      operations: bulkOperations,
+    },
+    timeline,
+  };
+
+  return data({ benchmark, resultsData });
+};
+
+export default function BenchmarkDetailPage() {
+  const { benchmark, resultsData } = useLoaderData<typeof loader>();
+
+  return (
+    <s-page
+      heading={`Benchmark — ${benchmark.productCount} products`}
+      subtitle={new Date(benchmark.createdAt).toLocaleDateString("en-US", {
+        month: "short",
+        day: "numeric",
+        year: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+        hour12: true,
+      })}
+    >
+      <BenchmarkResults data={resultsData} />
+
+      <div style={{ marginTop: "16px" }}>
+        <s-button href="/app/benchmarks" variant="tertiary">
+          ← Back to Benchmarks
+        </s-button>
+      </div>
+    </s-page>
+  );
+}
+
+export const headers: HeadersFunction = (headersArgs) => {
+  return boundary.headers(headersArgs);
+};

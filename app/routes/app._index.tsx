@@ -1,341 +1,269 @@
-import { useEffect } from "react";
-import type {
-  ActionFunctionArgs,
-  HeadersFunction,
-  LoaderFunctionArgs,
-} from "react-router";
-import { useFetcher } from "react-router";
+import { useState, useEffect, useCallback, useRef } from "react";
+import type { LoaderFunctionArgs, HeadersFunction } from "react-router";
+import { useLoaderData } from "react-router";
+import { data } from "react-router";
 import { useAppBridge } from "@shopify/app-bridge-react";
 import { authenticate } from "../shopify.server";
 import { boundary } from "@shopify/shopify-app-react-router/server";
+import { getRunningBenchmark } from "../lib/benchmark-db.server";
+import { BenchmarkForm } from "../components/BenchmarkForm";
+import { BenchmarkProgress } from "../components/BenchmarkProgress";
+import { BenchmarkResults } from "../components/BenchmarkResults";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   await authenticate.admin(request);
 
-  return null;
+  // Check if there's a benchmark currently running
+  try {
+    const running = await getRunningBenchmark();
+    return data({ runningBenchmarkId: running?.id ?? null });
+  } catch (error) {
+    console.error("[loader] Failed to check running benchmarks:", error);
+    return data({ runningBenchmarkId: null });
+  }
 };
 
-export const action = async ({ request }: ActionFunctionArgs) => {
-  const { admin } = await authenticate.admin(request);
-  const color = ["Red", "Orange", "Yellow", "Green"][
-    Math.floor(Math.random() * 4)
-  ];
-  const response = await admin.graphql(
-    `#graphql
-      mutation populateProduct($product: ProductCreateInput!) {
-        productCreate(product: $product) {
-          product {
-            id
-            title
-            handle
-            status
-            variants(first: 10) {
-              edges {
-                node {
-                  id
-                  price
-                  barcode
-                  createdAt
-                }
-              }
-            }
-            demoInfo: metafield(namespace: "$app", key: "demo_info") {
-              jsonValue
-            }
-          }
-        }
-      }`,
-    {
-      variables: {
-        product: {
-          title: `${color} Snowboard`,
-          metafields: [
-            {
-              namespace: "$app",
-              key: "demo_info",
-              value: "Created by React Router Template",
-            },
-          ],
-        },
-      },
-    },
-  );
-  const responseJson = await response.json();
+type Phase = "config" | "running" | "complete" | "failed";
 
-  const product = responseJson.data!.productCreate!.product!;
-  const variantId = product.variants.edges[0]!.node!.id!;
-
-  const variantResponse = await admin.graphql(
-    `#graphql
-    mutation shopifyReactRouterTemplateUpdateVariant($productId: ID!, $variants: [ProductVariantsBulkInput!]!) {
-      productVariantsBulkUpdate(productId: $productId, variants: $variants) {
-        productVariants {
-          id
-          price
-          barcode
-          createdAt
-        }
-      }
-    }`,
-    {
-      variables: {
-        productId: product.id,
-        variants: [{ id: variantId, price: "100.00" }],
-      },
-    },
-  );
-
-  const variantResponseJson = await variantResponse.json();
-
-  const metaobjectResponse = await admin.graphql(
-    `#graphql
-    mutation shopifyReactRouterTemplateUpsertMetaobject($handle: MetaobjectHandleInput!, $metaobject: MetaobjectUpsertInput!) {
-      metaobjectUpsert(handle: $handle, metaobject: $metaobject) {
-        metaobject {
-          id
-          handle
-          title: field(key: "title") {
-            jsonValue
-          }
-          description: field(key: "description") {
-            jsonValue
-          }
-        }
-        userErrors {
-          field
-          message
-        }
-      }
-    }`,
-    {
-      variables: {
-        handle: {
-          type: "$app:example",
-          handle: "demo-entry",
-        },
-        metaobject: {
-          fields: [
-            { key: "title", value: "Demo Entry" },
-            {
-              key: "description",
-              value:
-                "This metaobject was created by the Shopify app template to demonstrate the metaobject API.",
-            },
-          ],
-        },
-      },
-    },
-  );
-
-  const metaobjectResponseJson = await metaobjectResponse.json();
-
-  return {
-    product: responseJson!.data!.productCreate!.product,
-    variant:
-      variantResponseJson!.data!.productVariantsBulkUpdate!.productVariants,
-    metaobject:
-      metaobjectResponseJson!.data!.metaobjectUpsert!.metaobject,
+interface PollData {
+  config: { productCount: number; variantsPerProduct: number };
+  status?: string;
+  startedAt: number;
+  sync: {
+    completed: number;
+    total: number;
+    errors: number;
+    done: boolean;
+    startedAt: number;
+    finishedAt?: number;
+    concurrency: number;
+    avgConcurrency?: number;
+    throttles: number;
   };
-};
+  bulk: {
+    completed: number;
+    total: number;
+    status: string;
+    done: boolean;
+    startedAt: number;
+    finishedAt?: number;
+    error?: string;
+    operations: Array<{
+      index: number;
+      operationId?: string;
+      status: string;
+      completed: number;
+      total: number;
+      startedAt: number;
+      finishedAt?: number;
+      error?: string;
+    }>;
+  };
+  timeline: Array<{
+    timestamp: number;
+    syncCompleted: number;
+    bulkCompleted: number;
+    bulkOps?: number[];
+  }>;
+  done: boolean;
+}
 
 export default function Index() {
-  const fetcher = useFetcher<typeof action>();
-
   const shopify = useAppBridge();
-  const isLoading =
-    ["loading", "submitting"].includes(fetcher.state) &&
-    fetcher.formMethod === "POST";
+  const { runningBenchmarkId } = useLoaderData<typeof loader>();
 
-  useEffect(() => {
-    if (fetcher.data?.product?.id) {
-      shopify.toast.show("Product created");
+  // Auto-resume if a benchmark is running
+  const [phase, setPhase] = useState<Phase>(runningBenchmarkId ? "running" : "config");
+  const [benchmarkId, setBenchmarkId] = useState<string | null>(runningBenchmarkId);
+  const [isStarting, setIsStarting] = useState(false);
+  const [pollData, setPollData] = useState<PollData | null>(null);
+  const [pollError, setPollError] = useState<string | null>(null);
+  const [isCanceling, setIsCanceling] = useState(false);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  const stopPolling = useCallback(() => {
+    if (intervalRef.current) {
+      clearInterval(intervalRef.current);
+      intervalRef.current = null;
     }
-  }, [fetcher.data?.product?.id, shopify]);
+  }, []);
 
-  const generateProduct = () => fetcher.submit({}, { method: "POST" });
+  const startBenchmark = useCallback(
+    async (productCount: number, variantsPerProduct: number) => {
+      setIsStarting(true);
+      setPollError(null);
+
+      try {
+        const formData = new FormData();
+        formData.append("productCount", String(productCount));
+        formData.append("variantsPerProduct", String(variantsPerProduct));
+
+        const response = await fetch("/api/benchmark/start", {
+          method: "POST",
+          body: formData,
+        });
+
+        const contentType = response.headers.get("content-type") || "";
+        if (!contentType.includes("application/json")) {
+          throw new Error(`Server returned non-JSON response (${response.status}). Try refreshing the page.`);
+        }
+
+        const result = await response.json();
+
+        if (!response.ok || result.error) {
+          throw new Error(result.error || `Failed to start benchmark: ${response.statusText}`);
+        }
+
+        setBenchmarkId(result.benchmarkId);
+        setPhase("running");
+      } catch (error) {
+        setPollError(error instanceof Error ? error.message : "Failed to start benchmark");
+        shopify.toast.show("Failed to start benchmark", { isError: true });
+      } finally {
+        setIsStarting(false);
+      }
+    },
+    [shopify],
+  );
+
+  // Polling effect
+  useEffect(() => {
+    if (phase !== "running" || !benchmarkId) return;
+
+    const poll = async () => {
+      try {
+        const response = await fetch(`/api/benchmark/poll?id=${benchmarkId}`);
+        if (!response.ok) {
+          if (response.status === 404) {
+            setPollError("Benchmark expired or not found. The server may have restarted.");
+            stopPolling();
+            setPhase("config");
+            return;
+          }
+          return;
+        }
+
+        const result: PollData = await response.json();
+        setPollData(result);
+
+        if (result.status === "failed") {
+          stopPolling();
+          setPhase("failed");
+          shopify.toast.show("Benchmark failed", { isError: true });
+          return;
+        }
+
+        if (result.done) {
+          stopPolling();
+          setPhase("complete");
+          shopify.toast.show("Benchmark complete!");
+        }
+      } catch {
+        // Transient network error — keep polling
+      }
+    };
+
+    // Poll immediately, then every second
+    poll();
+    intervalRef.current = setInterval(poll, 1000);
+
+    return stopPolling;
+  }, [phase, benchmarkId, stopPolling, shopify]);
+
+  const handleReset = useCallback(() => {
+    stopPolling();
+    setPhase("config");
+    setBenchmarkId(null);
+    setPollData(null);
+    setPollError(null);
+  }, [stopPolling]);
 
   return (
-    <s-page heading="Shopify app template">
-      <s-button slot="primary-action" onClick={generateProduct}>
-        Generate a product
-      </s-button>
+    <s-page heading="Bulk Operations Benchmark">
+      {pollError && (
+        <s-banner tone="critical" heading="Error" dismissible>
+          {pollError}
+        </s-banner>
+      )}
 
-      <s-section heading="Congrats on creating a new Shopify app 🎉">
-        <s-paragraph>
-          This embedded app template uses{" "}
-          <s-link
-            href="https://shopify.dev/docs/apps/tools/app-bridge"
-            target="_blank"
-          >
-            App Bridge
-          </s-link>{" "}
-          interface examples like an{" "}
-          <s-link href="/app/additional">additional page in the app nav</s-link>
-          , as well as an{" "}
-          <s-link
-            href="https://shopify.dev/docs/api/admin-graphql"
-            target="_blank"
-          >
-            Admin GraphQL
-          </s-link>{" "}
-          mutation demo, to provide a starting point for app development.
-        </s-paragraph>
-      </s-section>
-      <s-section heading="Get started with products">
-        <s-paragraph>
-          Generate a product with GraphQL and get the JSON output for that
-          product. Learn more about the{" "}
-          <s-link
-            href="https://shopify.dev/docs/api/admin-graphql/latest/mutations/productCreate"
-            target="_blank"
-          >
-            productCreate
-          </s-link>{" "}
-          mutation in our API references. Includes a product{" "}
-          <s-link
-            href="https://shopify.dev/docs/apps/build/custom-data/metafields"
-            target="_blank"
-          >
-            metafield
-          </s-link>{" "}
-          and{" "}
-          <s-link
-            href="https://shopify.dev/docs/apps/build/custom-data/metaobjects"
-            target="_blank"
-          >
-            metaobject
-          </s-link>
-          .
-        </s-paragraph>
-        <s-stack direction="inline" gap="base">
-          <s-button
-            onClick={generateProduct}
-            {...(isLoading ? { loading: true } : {})}
-          >
-            Generate a product
-          </s-button>
-          {fetcher.data?.product && (
-            <s-button
-              onClick={() => {
-                shopify.intents.invoke?.("edit:shopify/Product", {
-                  value: fetcher.data?.product?.id,
-                });
-              }}
-              target="_blank"
-              variant="tertiary"
-            >
-              Edit product
-            </s-button>
+      {phase === "config" && (
+        <BenchmarkForm onSubmit={startBenchmark} isLoading={isStarting} />
+      )}
+
+      {phase === "running" && pollData && (
+        <BenchmarkProgress
+          data={pollData}
+          isCanceling={isCanceling}
+          isRefreshing={isRefreshing}
+          onRefresh={async () => {
+            if (!benchmarkId) return;
+            setIsRefreshing(true);
+            try {
+              const formData = new FormData();
+              formData.append("benchmarkId", benchmarkId);
+              const resp = await fetch("/api/benchmark/refresh", { method: "POST", body: formData });
+              const result = await resp.json();
+              if (result.success) {
+                shopify.toast.show(`Refreshed: ${result.nodesReturned} ops found`);
+              } else {
+                shopify.toast.show(result.error || "Refresh failed", { isError: true });
+              }
+            } catch {
+              shopify.toast.show("Refresh failed", { isError: true });
+            } finally {
+              setIsRefreshing(false);
+            }
+          }}
+          onCancel={async () => {
+            if (!benchmarkId) return;
+            setIsCanceling(true);
+            try {
+              const formData = new FormData();
+              formData.append("benchmarkId", benchmarkId);
+              await fetch("/api/benchmark/cancel", { method: "POST", body: formData });
+              stopPolling();
+              handleReset();
+              shopify.toast.show("Benchmark canceled");
+            } catch {
+              shopify.toast.show("Failed to cancel", { isError: true });
+            } finally {
+              setIsCanceling(false);
+            }
+          }}
+        />
+      )}
+
+      {phase === "running" && !pollData && (
+        <s-section heading="Starting benchmark...">
+          <s-stack direction="inline" gap="base" align-items="center">
+            <s-spinner size="base" accessibility-label="Starting" />
+            <s-text>Generating product data and initializing...</s-text>
+          </s-stack>
+        </s-section>
+      )}
+
+      {phase === "complete" && pollData && (
+        <BenchmarkResults data={pollData} onReset={handleReset} />
+      )}
+
+      {phase === "failed" && pollData && (
+        <>
+          <s-banner tone="critical" heading="Benchmark failed">
+            {pollData.bulk.error || "The benchmark was interrupted. The server may have restarted during execution."}
+          </s-banner>
+          {(pollData.sync.completed > 0 || pollData.bulk.completed > 0) && (
+            <BenchmarkResults data={pollData} onReset={handleReset} />
           )}
-        </s-stack>
-        {fetcher.data?.product && (
-          <s-section heading="productCreate mutation">
-            <s-stack direction="block" gap="base">
-              <s-box
-                padding="base"
-                borderWidth="base"
-                borderRadius="base"
-                background="subdued"
-              >
-                <pre style={{ margin: 0 }}>
-                  <code>{JSON.stringify(fetcher.data.product, null, 2)}</code>
-                </pre>
-              </s-box>
-
-              <s-heading>productVariantsBulkUpdate mutation</s-heading>
-              <s-box
-                padding="base"
-                borderWidth="base"
-                borderRadius="base"
-                background="subdued"
-              >
-                <pre style={{ margin: 0 }}>
-                  <code>{JSON.stringify(fetcher.data.variant, null, 2)}</code>
-                </pre>
-              </s-box>
-
-              <s-heading>metaobjectUpsert mutation</s-heading>
-              <s-box
-                padding="base"
-                borderWidth="base"
-                borderRadius="base"
-                background="subdued"
-              >
-                <pre style={{ margin: 0 }}>
-                  <code>
-                    {JSON.stringify(fetcher.data.metaobject, null, 2)}
-                  </code>
-                </pre>
-              </s-box>
-            </s-stack>
-          </s-section>
-        )}
-      </s-section>
-
-      <s-section slot="aside" heading="App template specs">
-        <s-paragraph>
-          <s-text>Framework: </s-text>
-          <s-link href="https://reactrouter.com/" target="_blank">
-            React Router
-          </s-link>
-        </s-paragraph>
-        <s-paragraph>
-          <s-text>Interface: </s-text>
-          <s-link
-            href="https://shopify.dev/docs/api/app-home/using-polaris-components"
-            target="_blank"
-          >
-            Polaris web components
-          </s-link>
-        </s-paragraph>
-        <s-paragraph>
-          <s-text>API: </s-text>
-          <s-link
-            href="https://shopify.dev/docs/api/admin-graphql"
-            target="_blank"
-          >
-            GraphQL
-          </s-link>
-        </s-paragraph>
-        <s-paragraph>
-          <s-text>Custom data: </s-text>
-          <s-link
-            href="https://shopify.dev/docs/apps/build/custom-data"
-            target="_blank"
-          >
-            Metafields &amp; metaobjects
-          </s-link>
-        </s-paragraph>
-        <s-paragraph>
-          <s-text>Database: </s-text>
-          <s-link href="https://www.prisma.io/" target="_blank">
-            Prisma
-          </s-link>
-        </s-paragraph>
-      </s-section>
-
-      <s-section slot="aside" heading="Next steps">
-        <s-unordered-list>
-          <s-list-item>
-            Build an{" "}
-            <s-link
-              href="https://shopify.dev/docs/apps/getting-started/build-app-example"
-              target="_blank"
-            >
-              example app
-            </s-link>
-          </s-list-item>
-          <s-list-item>
-            Explore Shopify&apos;s API with{" "}
-            <s-link
-              href="https://shopify.dev/docs/apps/tools/graphiql-admin-api"
-              target="_blank"
-            >
-              GraphiQL
-            </s-link>
-          </s-list-item>
-        </s-unordered-list>
-      </s-section>
+          {pollData.sync.completed === 0 && pollData.bulk.completed === 0 && (
+            <div style={{ marginTop: "16px" }}>
+              <s-button variant="primary" onClick={handleReset}>
+                Try Again
+              </s-button>
+            </div>
+          )}
+        </>
+      )}
     </s-page>
   );
 }
