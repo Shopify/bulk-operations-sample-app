@@ -16,6 +16,7 @@ import {
   runSyncBenchmark,
   runSyncQueryBenchmark,
   runBulkQueryBenchmark,
+  prepareBulkQueryBenchmark,
   fetchProductsCount,
   extractProductIdsFromBulkResultUrl,
   type BenchmarkType,
@@ -79,11 +80,38 @@ export const action = async ({ request }: ActionFunctionArgs) => {
 
     const runAll = async () => {
       try {
-        // Fire sync and bulk concurrently so both clocks race from t=0.
-        await Promise.all([
-          runSyncQueryBenchmark(resilientAdmin, benchmark.id, queryPageSize),
-          runBulkQueryBenchmark(resilientAdmin, benchmark.id),
-        ]);
+        // Submit the bulk query first and wait for Shopify to accept it.
+        // Only then do we start the sync paginator — otherwise sync burns
+        // through thousands of products during the cancel-existing-ops +
+        // bulkOperationRunQuery round-trip and the UI shows a lopsided
+        // "Sync 3000 products · Bulk PREPARING" race. Mirrors the mutation
+        // path's prepare-then-reset-clocks-then-race flow.
+        const ok = await prepareBulkQueryBenchmark(resilientAdmin, benchmark.id);
+        if (!ok) {
+          console.error("[bulk-query] Submission failed — running sync only");
+          await runSyncQueryBenchmark(
+            resilientAdmin,
+            benchmark.id,
+            queryPageSize,
+          );
+        } else {
+          // Reset all clocks so the race starts now that bulk is running.
+          const state = getBenchmark(benchmark.id);
+          if (state) {
+            const now = Date.now();
+            state.startedAt = now;
+            state.sync.startedAt = now;
+            state.bulk.startedAt = now;
+            for (const op of state.bulk.operations) {
+              op.startedAt = now;
+            }
+          }
+
+          await Promise.all([
+            runSyncQueryBenchmark(resilientAdmin, benchmark.id, queryPageSize),
+            runBulkQueryBenchmark(resilientAdmin, benchmark.id),
+          ]);
+        }
 
         const finalState = getBenchmark(benchmark.id);
         if (finalState && !finalState.saved) {

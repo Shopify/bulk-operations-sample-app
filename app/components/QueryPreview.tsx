@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { memo, useState, type ReactNode } from "react";
 import { Highlight, themes } from "prism-react-renderer";
 
 /**
@@ -37,8 +37,19 @@ interface QueryPreviewProps {
 /**
  * Strip a leading `#graphql` pragma and the common leading indent so the
  * rendered block isn't offset by how the string was written in source.
+ *
+ * Results are memoized by source string. The code samples we render are
+ * module-scoped constants (PRODUCTS_BULK_QUERY, PRODUCT_CREATE, etc.), so
+ * we only ever do this work once per string even if the component re-
+ * renders a dozen times (tab switches, Suspense resolution, etc.).
  */
+const normalizeStrCache = new Map<string, string>();
 function normalizeCode(raw: string): string {
+  // Bounded by the number of unique source strings (a few dozen at most
+  // in this app).
+  const cached = normalizeStrCache.get(raw);
+  if (cached !== undefined) return cached;
+
   let code = raw.replace(/^\s*#graphql\s*\n/, "");
   code = code.replace(/^\n+/, "").replace(/\s+$/, "");
 
@@ -54,14 +65,24 @@ function normalizeCode(raw: string): string {
       .map((l) => (l.length >= minIndent ? l.slice(minIndent) : l))
       .join("\n");
   }
+  normalizeStrCache.set(raw, code);
   return code;
 }
 
 /**
  * One syntax-highlighted code block. Uses the GitHub light theme which
  * reads well on the subdued-surface background we use elsewhere.
+ *
+ * Memoized — re-tokenizing the long bulk-query strings on every parent
+ * render (tab switch, Suspense resolution, etc.) is the slow path.
  */
-function CodeBlock({ code, language }: { code: string; language: string }) {
+const CodeBlock = memo(function CodeBlock({
+  code,
+  language,
+}: {
+  code: string;
+  language: string;
+}) {
   const normalized = normalizeCode(code);
   return (
     <Highlight theme={themes.github} code={normalized} language={language}>
@@ -99,7 +120,7 @@ function CodeBlock({ code, language }: { code: string; language: string }) {
       )}
     </Highlight>
   );
-}
+});
 
 /**
  * Tabbed code preview used by the benchmark form. Shows the GraphQL and any

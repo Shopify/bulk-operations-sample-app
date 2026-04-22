@@ -1,4 +1,4 @@
-import { useState, useCallback, useMemo } from "react";
+import { useState, useCallback, useMemo, lazy, Suspense } from "react";
 import {
   MAX_BULK_OPS,
   BULK_FULL_PARALLELISM_THRESHOLD,
@@ -13,7 +13,13 @@ import {
   PRODUCT_CREATE,
   PRODUCT_CREATE_BULK_MUTATION,
 } from "../lib/graphql/mutations";
-import { QueryPreview } from "./QueryPreview";
+// Lazy-loaded so prism-react-renderer (~136 KB of JS + embedded themes and
+// language defs) isn't blocking the form's first render. The preview only
+// lives at the bottom of the page — users see the inputs immediately and
+// the syntax-highlighted preview streams in a tick later.
+const QueryPreview = lazy(() =>
+  import("./QueryPreview").then((m) => ({ default: m.QueryPreview })),
+);
 
 type BenchmarkType = "mutations" | "queries";
 
@@ -36,6 +42,26 @@ interface BenchmarkFormProps {
 }
 
 const QUERY_PAGE_SIZE_CHOICES = [50, 100, 150, 200, 250] as const;
+
+/**
+ * Placeholder shown while prism-react-renderer downloads. Roughly the
+ * same height as the real preview so the page layout doesn't jump when
+ * the lazy chunk finishes loading.
+ */
+function QueryPreviewSkeleton() {
+  return (
+    <s-box
+      padding="base"
+      background="subdued"
+      border-radius="base"
+      min-block-size="320px"
+    >
+      <s-stack direction="block" gap="small-200">
+        <s-text color="subdued">Loading GraphQL preview…</s-text>
+      </s-stack>
+    </s-box>
+  );
+}
 
 /**
  * Example variables payload for the sync `productCreate` mutation. Shows
@@ -274,6 +300,7 @@ export function BenchmarkForm({
           </s-box>
 
           <div style={{ marginTop: "16px" }}>
+            <Suspense fallback={<QueryPreviewSkeleton />}>
             <QueryPreview
               heading="GraphQL operations we'll run"
               blocks={[
@@ -347,6 +374,7 @@ export function BenchmarkForm({
                 },
               ]}
             />
+            </Suspense>
           </div>
 
           <div style={{ marginTop: "16px" }}>
@@ -526,6 +554,7 @@ export function BenchmarkForm({
         </s-stack>
 
         <div style={{ marginTop: "16px" }}>
+          <Suspense fallback={<QueryPreviewSkeleton />}>
           <QueryPreview
             heading="GraphQL operations we'll run"
             blocks={[
@@ -614,6 +643,7 @@ export function BenchmarkForm({
               },
             ]}
           />
+          </Suspense>
         </div>
 
         <s-divider />

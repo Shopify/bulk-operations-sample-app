@@ -1415,20 +1415,33 @@ export async function runSyncQueryBenchmark(
  * a time (separate from the mutation concurrency cap). So this is always a
  * single op, not a fan-out like the mutation path.
  */
-export async function runBulkQueryBenchmark(
+/**
+ * Submit the bulk query and wait for Shopify to accept it. Mirrors
+ * `prepareBulkBenchmark` for mutations: returns `true` once we have an
+ * `operationId` back (the caller can then reset clocks and start the
+ * sync runner). Returns `false` on submission failure.
+ *
+ * Splitting this out of `runBulkQueryBenchmark` keeps the query path
+ * consistent with the mutation path — neither side lets sync start
+ * racing against a bulk op that hasn't been accepted yet. Without this,
+ * large stores would show "Sync API Running · 3000 products" while
+ * "Bulk API PREPARING" for the first ~30s, which is misleading.
+ */
+export async function prepareBulkQueryBenchmark(
   admin: AdminGraphQL,
   benchmarkId: string,
-): Promise<void> {
+): Promise<boolean> {
   const state = getBenchmark(benchmarkId);
-  if (!state) return;
+  if (!state) return false;
 
   try {
     // Cancel any stale bulk ops first so we're not stuck behind a previous run.
+    state.bulk.status = "PREPARING";
     await cancelExistingBulkOps(admin, "[bulk-query]");
+    if (isBenchmarkCancelled(benchmarkId)) return false;
 
-    // Start the bulk query.
+    // Submit the bulk query.
     state.bulk.status = "STARTING";
-    state.bulk.startedAt = Date.now();
     const startResp = await admin.graphql(BULK_OPERATION_RUN_QUERY, {
       variables: { query: PRODUCTS_BULK_QUERY },
     });
@@ -1436,13 +1449,18 @@ export async function runBulkQueryBenchmark(
     const op = startJson?.data?.bulkOperationRunQuery?.bulkOperation;
     const errors = startJson?.data?.bulkOperationRunQuery?.userErrors;
     if (errors?.length || !op?.id) {
-      const msg = errors?.map((e: any) => e.message).join(", ") || "Failed to start bulk query";
+      const msg =
+        errors?.map((e: any) => e.message).join(", ") ||
+        "Failed to start bulk query";
       state.bulk.status = "FAILED";
       state.bulk.error = msg;
       state.bulk.done = true;
       state.bulk.finishedAt = Date.now();
-      return;
+      return false;
     }
+
+    // Accepted. The sub-op's startedAt will be overwritten by the caller
+    // once it resets clocks for a fair race.
     state.bulk.operations = [{
       index: 0,
       operationId: op.id,
@@ -1452,11 +1470,42 @@ export async function runBulkQueryBenchmark(
       startedAt: Date.now(),
     }];
     state.bulk.status = "RUNNING";
+    return true;
+  } catch (err) {
+    console.error("[bulk-query] Failed to submit:", err);
+    state.bulk.status = "FAILED";
+    state.bulk.error = err instanceof Error ? err.message : String(err);
+    state.bulk.done = true;
+    state.bulk.finishedAt = Date.now();
+    return false;
+  }
+}
 
+/**
+ * Poll a previously-submitted bulk query (via `prepareBulkQueryBenchmark`)
+ * until it reaches a terminal status. Caller is responsible for having
+ * populated `state.bulk.operations[0].operationId` — we read it directly.
+ */
+export async function runBulkQueryBenchmark(
+  admin: AdminGraphQL,
+  benchmarkId: string,
+): Promise<void> {
+  const state = getBenchmark(benchmarkId);
+  if (!state) return;
+
+  const opEntry = state.bulk.operations[0];
+  if (!opEntry?.operationId) {
+    // Nothing to poll — prepare must have failed. `prepareBulkQueryBenchmark`
+    // already set the terminal state; just bail.
+    return;
+  }
+  const operationId = opEntry.operationId;
+
+  try {
     // Poll until terminal. Here `rootObjectCount` counts products; `objectCount`
     // counts every node (products + variants + metafields + etc.), so we use
     // rootObjectCount for the "products processed" progress.
-    const idOnly = op.id.replace("gid://shopify/BulkOperation/", "");
+    const idOnly = operationId.replace("gid://shopify/BulkOperation/", "");
     while (true) {
       await sleep(3000);
       const currentState = getBenchmark(benchmarkId);
