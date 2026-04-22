@@ -268,6 +268,21 @@ export function BenchmarkForm({
               </s-select>
             </div>
           </s-stack>
+
+          {/* Primary action lives in the Configuration section so it's
+              directly under the inputs — not buried at the bottom of the
+              How-It-Works + GraphQL preview block, which on large stores
+              can push it far below the fold. */}
+          <div style={{ marginTop: "24px" }}>
+            <s-button
+              variant="primary"
+              onClick={handleRun}
+              {...(isLoading ? { loading: true } : {})}
+              {...(disabled ? { disabled: true } : {})}
+            >
+              Run Benchmark
+            </s-button>
+          </div>
         </s-section>
 
         <s-section heading="How it works">
@@ -375,17 +390,6 @@ export function BenchmarkForm({
               ]}
             />
             </Suspense>
-          </div>
-
-          <div style={{ marginTop: "16px" }}>
-            <s-button
-              variant="primary"
-              onClick={handleRun}
-              {...(isLoading ? { loading: true } : {})}
-              {...(disabled ? { disabled: true } : {})}
-            >
-              Run Benchmark
-            </s-button>
           </div>
         </s-section>
       </>
@@ -527,6 +531,20 @@ export function BenchmarkForm({
             </s-text>
           </s-stack>
         </s-box>
+
+        {/* Primary action lives in the Configuration section so it's
+            directly under the inputs instead of buried beneath the
+            How-It-Works + GraphQL preview block. */}
+        <div style={{ marginTop: "24px" }}>
+          <s-button
+            variant="primary"
+            onClick={handleRun}
+            {...(isLoading ? { loading: true } : {})}
+            {...(disabled ? { disabled: true } : {})}
+          >
+            Run Benchmark
+          </s-button>
+        </div>
       </s-section>
 
       <s-section heading="How it works">
@@ -663,17 +681,6 @@ export function BenchmarkForm({
             </s-text>
           </s-stack>
         </s-box>
-
-        <div style={{ marginTop: "16px" }}>
-          <s-button
-            variant="primary"
-            onClick={handleRun}
-            {...(isLoading ? { loading: true } : {})}
-            {...(disabled ? { disabled: true } : {})}
-          >
-            Run Benchmark
-          </s-button>
-        </div>
       </s-section>
     </>
   );
