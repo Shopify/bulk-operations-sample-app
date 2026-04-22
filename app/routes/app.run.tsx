@@ -304,9 +304,13 @@ export default function RunBenchmark() {
       }
     };
 
-    // Poll immediately, then every second
+    // Poll immediately, then every 2s. 1s felt unnecessarily aggressive
+    // — every poll runs `authenticate.admin()` on the server (JWT verify
+    // + session-store read + auth strategy), which is ~60/min of work
+    // just to serve the same in-memory state. 2s still reads as live and
+    // halves the per-benchmark auth volume.
     poll();
-    intervalRef.current = setInterval(poll, 1000);
+    intervalRef.current = setInterval(poll, 2000);
 
     return stopPolling;
   }, [phase, benchmarkId, stopPolling, shopify]);

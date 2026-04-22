@@ -2,6 +2,7 @@ import "@shopify/shopify-app-react-router/adapters/node";
 import {
   ApiVersion,
   AppDistribution,
+  LogSeverity,
   shopifyApp,
 } from "@shopify/shopify-app-react-router/server";
 import { PrismaSessionStorage } from "@shopify/shopify-app-session-storage-prisma";
@@ -18,6 +19,14 @@ const shopify = shopifyApp({
   distribution: AppDistribution.AppStore,
   future: {
     expiringOfflineAccessTokens: true,
+  },
+  // Silence the "Authenticating admin request" INFO line that the SDK
+  // fires on every authenticated request. With the benchmark UI polling
+  // `/api/benchmark/poll` at 2s intervals, that was ∼30 log lines per
+  // minute for multi-hour runs — pure noise, no actionable signal. Real
+  // issues still come through at Warning level and above.
+  logger: {
+    level: LogSeverity.Warning,
   },
   ...(process.env.SHOP_CUSTOM_DOMAIN
     ? { customShopDomains: [process.env.SHOP_CUSTOM_DOMAIN] }

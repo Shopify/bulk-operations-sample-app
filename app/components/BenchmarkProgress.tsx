@@ -387,7 +387,7 @@ export function BenchmarkProgress({ data, onCancel, isCanceling, onRefresh, isRe
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
           <s-text color="subdued">
             Total elapsed: {formatElapsed(elapsed)}
-            {!data.done && " — polling every 1s"}
+            {!data.done && " — polling every 2s"}
           </s-text>
           <s-stack direction="inline" gap="base">
             {onRefresh && !data.done && (
