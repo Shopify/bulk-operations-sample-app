@@ -1,29 +1,137 @@
 import type { ActionFunctionArgs } from "react-router";
 import { data } from "react-router";
 import { authenticate } from "../shopify.server";
-import { generateBenchmarkData } from "../lib/product-generator";
+import {
+  MAX_BULK_OPS,
+  MAX_VARIANTS_PER_PRODUCT,
+  VARIANTS_PER_PRODUCT_CHOICES,
+  planBenchmarkChunks,
+  recommendedOperationsCount,
+} from "../lib/product-generator";
 import {
   createBenchmark,
   getBenchmark,
-  submitBulkBenchmarks,
+  prepareBulkBenchmark,
   pollBulkBenchmarks,
   runSyncBenchmark,
+  runSyncQueryBenchmark,
+  runBulkQueryBenchmark,
+  fetchProductsCount,
+  extractProductIdsFromBulkResultUrl,
+  type BenchmarkType,
 } from "../lib/benchmark.server";
 import { createRunningBenchmark, completeBenchmark, failBenchmark } from "../lib/benchmark-db.server";
+import { getCurrentNukeRun, runBenchmarkCleanup } from "../lib/cleanup.server";
+
+function normalizeType(v: FormDataEntryValue | null): BenchmarkType {
+  return v === "queries" ? "queries" : "mutations";
+}
 
 export const action = async ({ request }: ActionFunctionArgs) => {
   const { admin } = await authenticate.admin(request);
 
-  const formData = await request.formData();
-  const productCount = Math.max(1, parseInt(formData.get("productCount") as string, 10) || 25);
-  const variantsPerProduct = Math.min(5, Math.max(1, parseInt(formData.get("variantsPerProduct") as string, 10) || 1));
+  // Block benchmark creation while a nuke is running.
+  const activeNuke = await getCurrentNukeRun();
+  if (activeNuke) {
+    return data(
+      {
+        error:
+          `A store-wide delete is running (status: ${activeNuke.status}). ` +
+          `Wait for it to finish before starting a new benchmark.`,
+      },
+      { status: 409 },
+    );
+  }
 
-  let products, jsonlChunks, benchmark;
+  const formData = await request.formData();
+  const benchmarkType = normalizeType(formData.get("type"));
+
+  // ---- Query benchmark path ---------------------------------------------
+  if (benchmarkType === "queries") {
+    const rawPageSize = parseInt(formData.get("queryPageSize") as string, 10) || 250;
+    const queryPageSize = Math.min(250, Math.max(1, rawPageSize));
+
+    // Preflight: fetch total products count so the UI can render a real
+    // progress bar immediately. If the call fails we fall back to 0 and
+    // the runner promotes `completed` into `total` as it discovers pages.
+    const totalProducts = await fetchProductsCount(admin);
+    const benchmark = createBenchmark(
+      {
+        productCount: totalProducts,
+        variantsPerProduct: 0,
+        queryPageSize,
+      },
+      null,
+      { type: "queries" },
+    );
+    // Query benchmarks don't write to the store, so productTag/autoCleanup
+    // are irrelevant. Mark the bulk side as a single known op up front so
+    // the UI can render progress immediately.
+    benchmark.bulk.total = totalProducts;
+    benchmark.sync.total = totalProducts;
+    await createRunningBenchmark(benchmark);
+
+    const runAll = async () => {
+      try {
+        // Fire sync and bulk concurrently so both clocks race from t=0.
+        await Promise.all([
+          runSyncQueryBenchmark(admin, benchmark.id, queryPageSize),
+          runBulkQueryBenchmark(admin, benchmark.id),
+        ]);
+
+        const finalState = getBenchmark(benchmark.id);
+        if (finalState && !finalState.saved) {
+          await completeBenchmark(finalState);
+          finalState.saved = true;
+          console.log(
+            `[benchmark] Query benchmark ${benchmark.id} saved. ` +
+            `sync=${finalState.sync.completed} bulk=${finalState.bulk.completed}`,
+          );
+        }
+      } catch (err) {
+        console.error("[benchmark] Query fatal error:", err);
+        try {
+          await failBenchmark(benchmark.id, err instanceof Error ? err.message : String(err));
+        } catch { /* best effort */ }
+      }
+    };
+
+    runAll().catch((err: unknown) => {
+      console.error("[benchmark error]", err);
+      failBenchmark(benchmark.id, err instanceof Error ? err.message : String(err)).catch(() => {});
+    });
+
+    return data({ benchmarkId: benchmark.id, type: "queries" });
+  }
+
+  // ---- Mutation benchmark path (unchanged behaviour) --------------------
+  const productCount = Math.max(1, parseInt(formData.get("productCount") as string, 10) || 25);
+  const rawVariants = parseInt(formData.get("variantsPerProduct") as string, 10) || 1;
+  const clampedVariants = Math.min(MAX_VARIANTS_PER_PRODUCT, Math.max(1, rawVariants));
+  const variantsPerProduct = (VARIANTS_PER_PRODUCT_CHOICES as readonly number[]).includes(clampedVariants)
+    ? clampedVariants
+    : VARIANTS_PER_PRODUCT_CHOICES.reduce((best, n) =>
+        Math.abs(n - clampedVariants) < Math.abs(best - clampedVariants) ? n : best,
+      1 as number);
+
+  const rawOperationsCount = parseInt(formData.get("operationsCount") as string, 10);
+  const operationsCount = Number.isFinite(rawOperationsCount) && rawOperationsCount > 0
+    ? Math.min(MAX_BULK_OPS, Math.max(1, rawOperationsCount))
+    : recommendedOperationsCount(productCount);
+
+  const autoCleanup = formData.get("autoCleanup") === "true";
+
+  let benchmark;
+  let plan;
   try {
-    const generated = generateBenchmarkData(productCount, variantsPerProduct);
-    products = generated.products;
-    jsonlChunks = generated.jsonlChunks;
-    benchmark = createBenchmark({ productCount, variantsPerProduct });
+    plan = planBenchmarkChunks(productCount, variantsPerProduct, operationsCount, undefined);
+    benchmark = createBenchmark(
+      { productCount, variantsPerProduct },
+      plan,
+      { autoCleanup, type: "mutations" },
+    );
+    plan.benchmarkTag = benchmark.productTag;
+    benchmark.plan = plan;
     await createRunningBenchmark(benchmark);
   } catch (error) {
     console.error("[benchmark] Failed to initialize:", error);
@@ -33,21 +141,12 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     );
   }
 
-  // Each chunk has ceil(productCount / numChunks) products
-  const numChunks = jsonlChunks.length;
-  const chunkSize = Math.ceil(productCount / numChunks);
-  const chunkSizes = jsonlChunks.map((_, i) => {
-    const start = i * chunkSize;
-    return Math.min(chunkSize, productCount - start);
-  });
-
-  // Fire everything in the background — return immediately so the UI isn't blocked.
   const runAll = async () => {
     try {
-      const ok = await submitBulkBenchmarks(admin, benchmark.id, jsonlChunks, chunkSizes);
+      const ok = await prepareBulkBenchmark(admin, benchmark.id);
       if (!ok) {
-        console.error("[bulk] All operations failed to submit");
-        await runSyncBenchmark(admin, benchmark.id, products);
+        console.error("[bulk] Preparation failed — running sync only");
+        await runSyncBenchmark(admin, benchmark.id, plan!);
         const state = getBenchmark(benchmark.id);
         if (state && !state.saved) {
           await completeBenchmark(state);
@@ -64,21 +163,39 @@ export const action = async ({ request }: ActionFunctionArgs) => {
         state.sync.startedAt = now;
         state.bulk.startedAt = now;
         for (const op of state.bulk.operations) {
-          op.startedAt = now;
+          if (op.operationId) op.startedAt = now;
         }
       }
 
-      // Fire sync and bulk poll concurrently. Wait for both to finish, then save.
       await Promise.all([
         pollBulkBenchmarks(admin, benchmark.id),
-        runSyncBenchmark(admin, benchmark.id, products),
+        runSyncBenchmark(admin, benchmark.id, plan!),
       ]);
 
       const finalState = getBenchmark(benchmark.id);
       if (finalState && !finalState.saved) {
+        for (const op of finalState.bulk.operations) {
+          if (op.status === "COMPLETED" && op.resultUrl && !op.idsExtracted) {
+            const ids = await extractProductIdsFromBulkResultUrl(op.resultUrl);
+            finalState.bulk.createdProductIds.push(...ids);
+            op.idsExtracted = true;
+          }
+        }
+
         await completeBenchmark(finalState);
         finalState.saved = true;
-        console.log(`[benchmark] Saved completed benchmark ${benchmark.id}`);
+        console.log(
+          `[benchmark] Saved ${benchmark.id} — captured ` +
+          `${finalState.sync.createdProductIds.length} sync ids, ` +
+          `${finalState.bulk.createdProductIds.length} bulk ids`,
+        );
+
+        if (finalState.autoCleanup) {
+          console.log(`[benchmark] Auto-cleanup enabled — scheduling cleanup for ${benchmark.id}`);
+          runBenchmarkCleanup(admin, benchmark.id).catch((err) => {
+            console.error(`[benchmark] Auto-cleanup failed for ${benchmark.id}:`, err);
+          });
+        }
       }
     } catch (err) {
       console.error("[benchmark] Fatal error:", err);
@@ -93,5 +210,5 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     failBenchmark(benchmark.id, err instanceof Error ? err.message : String(err)).catch(() => {});
   });
 
-  return data({ benchmarkId: benchmark.id });
+  return data({ benchmarkId: benchmark.id, type: "mutations" });
 };

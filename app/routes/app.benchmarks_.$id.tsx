@@ -79,6 +79,19 @@ export default function BenchmarkDetailPage() {
         hour12: true,
       })}
     >
+      {benchmark.status === "cancelled" && (
+        <s-banner tone="info" heading="Benchmark canceled">
+          You canceled this run before it finished. Partial progress is shown
+          below for reference, but the sync/bulk comparison isn't meaningful
+          because at least one path didn't run to completion.
+        </s-banner>
+      )}
+      {benchmark.status === "failed" && (
+        <s-banner tone="critical" heading="Benchmark failed">
+          {benchmark.bulkError ||
+            "The benchmark was interrupted before it could finish. The numbers below are partial."}
+        </s-banner>
+      )}
       <BenchmarkResults data={resultsData} />
 
       <div style={{ marginTop: "16px" }}>

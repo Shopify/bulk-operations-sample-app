@@ -14,8 +14,18 @@ import {
   BULK_OPERATIONS_POLL,
   BULK_OPERATIONS_LIST,
   BULK_OPERATION_CANCEL,
+  BULK_OPERATION_RUN_QUERY,
+  PRODUCTS_PAGINATED_QUERY,
+  PRODUCTS_BULK_QUERY,
+  PRODUCTS_COUNT_QUERY,
 } from "./graphql/mutations";
-import type { ProductCreateInput } from "./product-generator";
+import {
+  MAX_BULK_OPS,
+  generateProductAt,
+  materializeChunk,
+  type BenchmarkPlan,
+  type ProductCreateInput,
+} from "./product-generator";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -43,11 +53,48 @@ export interface BulkSubOperation {
   shopifyCreatedAt?: string;
   /** Shopify's completedAt timestamp for this operation */
   shopifyCompletedAt?: string;
+  /** Signed result URL from Shopify (only set once the operation COMPLETES). */
+  resultUrl?: string;
+  /** True once we've downloaded the result JSONL and extracted product IDs. */
+  idsExtracted?: boolean;
+  /** Bytes of the JSONL file uploaded for this op (known after upload). */
+  uploadBytes?: number;
 }
+
+/**
+ * Preparation-phase progress: generating + uploading JSONL files before the
+ * benchmark clock starts. Exposed to the UI so long waits on huge runs look
+ * like real work rather than a hung spinner.
+ */
+export interface BulkPreparation {
+  /** UI-facing stage. Order: idle → generating → uploading → ready. */
+  stage: "idle" | "generating" | "uploading" | "ready";
+  totalChunks: number;
+  /** Number of chunks whose JSONL has been fully generated in memory. */
+  generatedChunks: number;
+  /** Number of chunks whose staged upload has finished (ready to run). */
+  uploadedChunks: number;
+  /** Estimated total JSONL bytes we'll ultimately upload. */
+  estimatedTotalBytes: number;
+  /** Bytes actually uploaded so far. Advances as chunks complete their upload. */
+  uploadedBytes: number;
+  /** Friendly one-liner for the UI, e.g. "Generating chunk 3 of 18". */
+  message?: string;
+  startedAt: number;
+  finishedAt?: number;
+}
+
+export type BenchmarkType = "mutations" | "queries";
 
 export interface BenchmarkState {
   id: string;
-  config: { productCount: number; variantsPerProduct: number };
+  /** Which kind of benchmark this state represents. */
+  type: BenchmarkType;
+  /** Short tag applied to every product created in this run, e.g. `benchmark-a1b2c3`. */
+  productTag: string;
+  /** If true, auto-trigger cleanup once the benchmark completes. */
+  autoCleanup: boolean;
+  config: { productCount: number; variantsPerProduct: number; queryPageSize?: number };
   startedAt: number;
   saved?: boolean;
   sync: {
@@ -60,6 +107,19 @@ export interface BenchmarkState {
     concurrency: number;
     avgConcurrency: number;
     throttles: number;
+    /**
+     * Aggregate of every successful response's `actualQueryCost`. Divided
+     * by elapsed seconds, this is the points/sec we've been sustaining —
+     * the primary rate-limit metric for both mutations and query paths
+     * since different requests have very different costs.
+     */
+    pointsConsumed: number;
+    /** Average observed cost per request (ema), in points. */
+    avgCost: number;
+    /** Restore rate (points/sec) reported by the server. */
+    restoreRate: number;
+    /** Product GIDs captured from each successful productCreate response. */
+    createdProductIds: string[];
   };
   bulk: {
     completed: number;
@@ -70,7 +130,20 @@ export interface BenchmarkState {
     finishedAt?: number;
     error?: string;
     operations: BulkSubOperation[];
+    /** Product GIDs extracted from the bulk-op JSONL result files, populated after completion. */
+    createdProductIds: string[];
+    /** Generate/upload progress, visible in the UI before the benchmark starts. */
+    preparation: BulkPreparation;
+    /** Overall queue position: number of chunks still waiting to start. */
+    queuedChunks: number;
   };
+  /**
+   * Plan for generating and chunking this benchmark's bulk payload. Stored
+   * on the state so background workers can materialize chunks on demand
+   * without holding all JSONL in memory. Query benchmarks leave this null
+   * since they don't stage JSONL — bulk query hands one query to Shopify.
+   */
+  plan: BenchmarkPlan | null;
   timeline: TimelinePoint[];
 }
 
@@ -98,12 +171,22 @@ export function getBenchmark(id: string): BenchmarkState | undefined {
   return getStore().get(id);
 }
 
-export function createBenchmark(config: { productCount: number; variantsPerProduct: number }): BenchmarkState {
+export function createBenchmark(
+  config: { productCount: number; variantsPerProduct: number; queryPageSize?: number },
+  plan: BenchmarkPlan | null,
+  options: { autoCleanup?: boolean; type?: BenchmarkType } = {},
+): BenchmarkState {
   const id = crypto.randomUUID();
   const now = Date.now();
+  // Short deterministic tag based on the id — used to tag every product for
+  // safety-net recovery if we lose the in-memory ID list (crash, legacy data).
+  const productTag = `benchmark-${id.split("-")[0]}`;
 
   const state: BenchmarkState = {
     id,
+    type: options.type ?? "mutations",
+    productTag,
+    autoCleanup: options.autoCleanup ?? false,
     config,
     startedAt: now,
     sync: {
@@ -115,6 +198,10 @@ export function createBenchmark(config: { productCount: number; variantsPerProdu
       concurrency: 0,
       avgConcurrency: 0,
       throttles: 0,
+      pointsConsumed: 0,
+      avgCost: 10,
+      restoreRate: 50,
+      createdProductIds: [],
     },
     bulk: {
       completed: 0,
@@ -123,7 +210,19 @@ export function createBenchmark(config: { productCount: number; variantsPerProdu
       done: false,
       startedAt: now,
       operations: [],
+      createdProductIds: [],
+      preparation: {
+        stage: "idle",
+        totalChunks: plan?.chunks.length ?? 0,
+        generatedChunks: 0,
+        uploadedChunks: 0,
+        estimatedTotalBytes: plan?.estimatedTotalBytes ?? 0,
+        uploadedBytes: 0,
+        startedAt: now,
+      },
+      queuedChunks: plan?.chunks.length ?? 0,
     },
+    plan,
     timeline: [],
   };
 
@@ -198,29 +297,28 @@ class RateController {
     this.lastRestore = now;
   }
 
-  // Serialized budget queue — prevents concurrent callers from
-  // all reading the same `available` and over-spending.
-  private budgetQueue: Promise<void> = Promise.resolve();
-
   /**
    * Block until the bucket has enough points for one request.
-   * Callers are serialized through a promise chain so only one
-   * can check-and-decrement at a time — no double-spending.
+   *
+   * Concurrent callers are safe without serialization: `restore() → check →
+   * decrement` has no `await` between the check and the decrement, so it's
+   * atomic within JS's single-threaded event loop. Removing the serialized
+   * promise chain lets multiple waiters cycle through refills in parallel
+   * instead of queueing behind each other's 10ms sleeps — meaningful when
+   * we have 60+ requests in flight against a depleted bucket.
    */
-  waitForBudget(cost: number): Promise<void> {
-    this.budgetQueue = this.budgetQueue.then(() => this._waitForBudgetInner(cost));
-    return this.budgetQueue;
-  }
-
-  private async _waitForBudgetInner(cost: number): Promise<void> {
+  async waitForBudget(cost: number): Promise<void> {
     while (true) {
       this.restore();
       if (this.available >= cost) {
         this.available -= cost;
         return;
       }
+      // Sleep just long enough for the bucket to refill the deficit. 10ms
+      // minimum gives ~100 cycles/sec per waiter — low enough overhead that
+      // we can check frequently without melting the event loop.
       const deficit = cost - this.available;
-      const waitMs = Math.max(50, (deficit / this.restoreRate) * 1000);
+      const waitMs = Math.max(10, (deficit / this.restoreRate) * 1000);
       await sleep(waitMs);
     }
   }
@@ -237,21 +335,42 @@ class RateController {
     }
   }
 
-  /** Sync bucket from the actual API response — this is the source of truth. */
+  /**
+   * Sync limit parameters from the actual API response.
+   *
+   * Deliberately *does not* overwrite `available` from `currentlyAvailable`.
+   * That value was captured at the server when the query completed, which
+   * happened ~latency/2 before we received the response. By the time we
+   * process it, the real server bucket has already refilled further. Blindly
+   * overwriting our local view with the stale snapshot undercounts budget
+   * and caps us below the theoretical steady rate. We trust our local
+   * decrement-and-restore math for `available` and only use the server
+   * response to track shop-specific `restoreRate` and `maximumAvailable`.
+   *
+   * The one place we *do* slam `available` is `recordThrottle()`, because a
+   * 429 is unambiguous: the bucket is empty regardless of our local view.
+   */
   updateFromResponse(throttleStatus: {
     currentlyAvailable?: number;
     restoreRate?: number;
     maximumAvailable?: number;
   }) {
-    if (throttleStatus.currentlyAvailable !== undefined) {
-      this.available = throttleStatus.currentlyAvailable;
-      this.lastRestore = Date.now();
-    }
     if (throttleStatus.restoreRate !== undefined) {
       this.restoreRate = throttleStatus.restoreRate;
     }
     if (throttleStatus.maximumAvailable !== undefined) {
       this.max = throttleStatus.maximumAvailable;
+    }
+    // Only use `currentlyAvailable` as a floor — if the server says the
+    // bucket is very low, trust that over our (possibly optimistic) local
+    // view. Never raise local above what we've computed; the server value
+    // is always stale upward.
+    if (
+      throttleStatus.currentlyAvailable !== undefined &&
+      throttleStatus.currentlyAvailable < this.available
+    ) {
+      this.available = throttleStatus.currentlyAvailable;
+      this.lastRestore = Date.now();
     }
   }
 
@@ -264,20 +383,20 @@ class RateController {
   /**
    * How many concurrent requests do we need to sustain the max throughput?
    *
-   * concurrency = steadyRate * avgLatency / 1000
+   *   concurrency = steadyRate * avgLatency / 1000
    *
-   * BUT: if we set concurrency too high, our own queueing inflates latency,
-   * which justifies even higher concurrency (feedback loop). So we cap at
-   * 3x the steady-state rate. For 50 pts/sec and 10 pts/mutation = 5 req/sec,
-   * that means max 15 concurrent — plenty to absorb latency variance without
-   * causing congestion.
+   * Cap is `5x steadyRate` — generous enough to absorb latency spikes and
+   * cost variance (rich products have `actualQueryCost` that fluctuates),
+   * still low enough that we're not bombarding the API if latency runs away.
+   * The token bucket is the actual enforcer; this cap just bounds how many
+   * simultaneous in-flight requests we'll queue on the bucket.
    */
   getTargetConcurrency(): number {
-    if (this.avgLatencyMs === 0) return 3; // no data yet — start small
+    if (this.avgLatencyMs === 0) return 10; // no data yet — start with a reasonable burst
 
     const steadyRate = this.restoreRate / this.avgCost; // req/sec
     const needed = steadyRate * (this.avgLatencyMs / 1000);
-    const maxConcurrency = Math.ceil(steadyRate * 3); // prevent feedback loop
+    const maxConcurrency = Math.ceil(steadyRate * 5);
     return Math.max(1, Math.min(maxConcurrency, Math.round(needed)));
   }
 
@@ -285,6 +404,8 @@ class RateController {
   getAvailable(): number { this.restore(); return this.available; }
   getAvgLatency(): number { return this.avgLatencyMs; }
   getAvgCost(): number { return this.avgCost; }
+  getRestoreRate(): number { return this.restoreRate; }
+  getMax(): number { return this.max; }
   getSteadyRate(): number { return this.restoreRate / this.avgCost; }
 }
 
@@ -303,19 +424,34 @@ class RateController {
 export async function runSyncBenchmark(
   admin: AdminGraphQL,
   benchmarkId: string,
-  products: ProductCreateInput[],
+  planOrProducts: BenchmarkPlan | ProductCreateInput[],
 ) {
   const state = getBenchmark(benchmarkId);
   if (!state) return;
 
   const controller = new RateController();
-  let concurrency = 3; // conservative start — will adjust after first few responses
+  // Start with enough in-flight requests to saturate the initial 1000-point
+  // burst bucket immediately instead of ramping up from 3. The controller
+  // adapts downward as soon as the first few responses land if this is too
+  // aggressive for the actual cost/latency.
+  let concurrency = 80;
+
+  // Callers used to pass a fully-materialized product array. For very large
+  // runs (500k+) holding that much in memory alongside the JSONL buffers
+  // starves the rest of the process, so we now prefer a plan — the sync
+  // worker generates each input lazily right before the HTTP call.
+  const isArrayForm = Array.isArray(planOrProducts);
+  const total = isArrayForm ? planOrProducts.length : planOrProducts.productCount;
+  const productAt = isArrayForm
+    ? (i: number) => planOrProducts[i]!
+    : (i: number) => generateProductAt(planOrProducts, i);
 
   state.sync.concurrency = concurrency;
-  console.log(`[sync] Starting with ${products.length} products, initial concurrency=${concurrency}`);
+  console.log(`[sync] Starting with ${total} products, initial concurrency=${concurrency}`);
 
-  const operations: Array<() => Promise<void>> = products.map((product) => {
+  const operations: Array<() => Promise<void>> = Array.from({ length: total }, (_, i) => {
     return async () => {
+      const product = productAt(i);
       let attempt = 0;
 
       while (true) {
@@ -340,6 +476,15 @@ export async function runSyncBenchmark(
           }
           const actualCost = json?.extensions?.cost?.actualQueryCost;
           controller.recordSuccess(latencyMs, actualCost);
+
+          // Point consumption is the primary rate-limit signal (shared
+          // between mutations and paginated queries since each call has a
+          // different cost).
+          if (typeof actualCost === "number" && actualCost > 0) {
+            currentState.sync.pointsConsumed += actualCost;
+          }
+          currentState.sync.avgCost = controller.getAvgCost();
+          currentState.sync.restoreRate = controller.getRestoreRate();
 
           const userErrors = json?.data?.productCreate?.userErrors;
           if (userErrors && userErrors.length > 0) {
@@ -369,6 +514,11 @@ export async function runSyncBenchmark(
             pushTimeline(currentState);
             return;
           }
+
+          // Capture the created product's GID for later cleanup. The mutation
+          // already asks for `product { id }` so this is free.
+          const createdId = json?.data?.productCreate?.product?.id as string | undefined;
+          if (createdId) currentState.sync.createdProductIds.push(createdId);
 
           currentState.sync.completed++;
           pushTimeline(currentState);
@@ -466,7 +616,7 @@ export async function runSyncBenchmark(
       : concurrency;
     const duration = (finalState.sync.finishedAt - finalState.sync.startedAt) / 1000;
     console.log(
-      `[sync] Done: ${finalState.sync.completed}/${products.length} created, ` +
+      `[sync] Done: ${finalState.sync.completed}/${total} created, ` +
       `${finalState.sync.errors} errors, ${finalState.sync.throttles} throttles, ` +
       `${duration.toFixed(1)}s (${(finalState.sync.completed / duration).toFixed(1)} products/s)`
     );
@@ -481,15 +631,56 @@ export async function runSyncBenchmark(
 const TERMINAL_STATUSES = new Set(["COMPLETED", "FAILED", "CANCELED", "EXPIRED"]);
 
 /**
- * Submit a single bulk operation chunk: staged upload → bulkOperationRunMutation.
- * Returns the operation ID if successful, null if failed.
+ * Download and parse a completed bulk mutation result JSONL file to extract
+ * newly-created product GIDs. Each line looks roughly like:
+ *   {"data":{"productCreate":{"product":{"id":"gid://shopify/Product/..."}}}, "__parentId":"..."}
+ * We ignore malformed lines and lines without a product id (e.g. user errors).
  */
-async function submitOneChunk(
+export async function extractProductIdsFromBulkResultUrl(url: string): Promise<string[]> {
+  try {
+    const resp = await fetch(url);
+    if (!resp.ok) {
+      console.warn(`[cleanup] Failed to fetch bulk result (${resp.status}): ${url}`);
+      return [];
+    }
+    const body = await resp.text();
+    const ids: string[] = [];
+    for (const line of body.split("\n")) {
+      if (!line) continue;
+      try {
+        const parsed = JSON.parse(line);
+        // Bulk mutation responses nest the mutation name under data.
+        const id = parsed?.data?.productCreate?.product?.id as string | undefined;
+        if (typeof id === "string" && id.startsWith("gid://shopify/Product/")) {
+          ids.push(id);
+        }
+      } catch {
+        // Skip malformed lines.
+      }
+    }
+    return ids;
+  } catch (err) {
+    console.warn("[cleanup] extractProductIdsFromBulkResultUrl threw:", err);
+    return [];
+  }
+}
+
+/**
+ * Stage + upload a single chunk's JSONL to Shopify. Returns the signed
+ * `stagedUploadPath` needed to start a bulk operation, plus the byte count.
+ *
+ * Staging and uploading are split from "start the bulk op" so we can run
+ * them during the preparation phase — the UI shows "Uploading file 3 of 18…"
+ * while we work through the queue, and the benchmark clock only starts once
+ * the first batch of uploads is ready.
+ */
+async function stageAndUploadChunk(
   admin: AdminGraphQL,
   chunkIndex: number,
   jsonlChunk: string,
-): Promise<string | null> {
+): Promise<{ stagedPath: string; bytes: number } | null> {
   const label = `[bulk #${chunkIndex}]`;
+  const bytes = Buffer.byteLength(jsonlChunk, "utf8");
 
   // Step 1: Staged upload
   const uploadResponse = await admin.graphql(STAGED_UPLOADS_CREATE, {
@@ -521,7 +712,7 @@ async function submitOneChunk(
   }
 
   // Step 2: Upload JSONL to staged URL
-  console.log(`${label} Uploading JSONL (${(jsonlChunk.length / 1024).toFixed(0)} KB)...`);
+  console.log(`${label} Uploading JSONL (${(bytes / 1024 / 1024).toFixed(1)} MB)...`);
   const formData = new FormData();
   for (const param of target.parameters) {
     formData.append(param.name, param.value);
@@ -534,131 +725,195 @@ async function submitOneChunk(
     return null;
   }
 
-  // Step 3: Start bulk mutation
+  return { stagedPath: keyParam.value as string, bytes };
+}
+
+/**
+ * Kick off a `bulkOperationRunMutation` using a previously-staged upload.
+ * Returns the bulk operation id if successful, null on failure.
+ */
+async function startBulkOpFromStagedPath(
+  admin: AdminGraphQL,
+  chunkIndex: number,
+  stagedPath: string,
+): Promise<string | null> {
+  const label = `[bulk #${chunkIndex}]`;
   const bulkResponse = await admin.graphql(BULK_OPERATION_RUN_MUTATION, {
     variables: {
       mutation: PRODUCT_CREATE_BULK_MUTATION,
-      stagedUploadPath: keyParam.value,
+      stagedUploadPath: stagedPath,
     },
   });
-
   const bulkJson: any = await bulkResponse.json();
   const bulkOp = bulkJson?.data?.bulkOperationRunMutation?.bulkOperation;
   const bulkErrors = bulkJson?.data?.bulkOperationRunMutation?.userErrors;
-
   if (bulkErrors?.length > 0 || !bulkOp) {
     const msg = bulkErrors?.map((e: any) => e.message).join(", ") || "Failed to start";
     console.error(`${label} bulkOperationRunMutation failed: ${msg}`);
     return null;
   }
-
   console.log(`${label} Created: ${bulkOp.id} status=${bulkOp.status}`);
-  return bulkOp.id;
+  return bulkOp.id as string;
 }
 
 /**
- * Submit up to 5 concurrent bulk operations, one per JSONL chunk.
- * Cancels any existing operations first. Waits for all to reach RUNNING.
- * Returns true if at least one operation was successfully submitted.
+ * Cancel any non-terminal bulk operations on the shop so we can queue our own.
+ * Shared prerequisite for both the benchmark and cleanup flows.
  */
-export async function submitBulkBenchmarks(
+async function cancelExistingBulkOps(admin: AdminGraphQL, label: string): Promise<void> {
+  console.log(`${label} Checking for existing bulk operations...`);
+  try {
+    const listResp = await admin.graphql(BULK_OPERATIONS_LIST);
+    const listJson: any = await listResp.json();
+    const existingOps = listJson?.data?.bulkOperations?.nodes ?? [];
+    const activeOps = existingOps.filter((op: any) => !TERMINAL_STATUSES.has(op.status));
+    if (activeOps.length === 0) return;
+
+    console.log(`${label} Found ${activeOps.length} active operation(s), canceling...`);
+    for (const op of activeOps) {
+      console.log(`${label} Canceling ${op.id} (${op.status})`);
+      await admin.graphql(BULK_OPERATION_CANCEL, { variables: { id: op.id } });
+    }
+    for (let attempt = 0; attempt < 30; attempt++) {
+      await sleep(1000);
+      const checkResp = await admin.graphql(BULK_OPERATIONS_LIST);
+      const checkJson: any = await checkResp.json();
+      const checkOps = checkJson?.data?.bulkOperations?.nodes ?? [];
+      const stillActive = checkOps.filter((op: any) => !TERMINAL_STATUSES.has(op.status));
+      if (stillActive.length === 0) break;
+    }
+  } catch (err) {
+    console.warn(`${label} Failed to check/cancel existing:`, err);
+  }
+}
+
+/**
+ * Size-and-queue-aware bulk submission.
+ *
+ * Generates + uploads the first wave of {@link MAX_BULK_OPS} chunks *before*
+ * the benchmark clock starts (so the UI can show concrete generate/upload
+ * progress), then starts those ops. The remaining chunks stay in a queue
+ * and are generated + uploaded + started as earlier ops complete — handled
+ * by {@link pollBulkBenchmarks}.
+ *
+ * Returns true if at least one wave-1 op started successfully.
+ */
+export async function prepareBulkBenchmark(
   admin: AdminGraphQL,
   benchmarkId: string,
-  jsonlChunks: string[],
-  chunkSizes: number[],
 ): Promise<boolean> {
   const state = getBenchmark(benchmarkId);
   if (!state) return false;
+  const plan = state.plan;
+  if (!plan || plan.chunks.length === 0) return false;
 
   try {
-    // Step 0: Cancel ALL non-terminal bulk operations
     state.bulk.status = "CANCELING_PREVIOUS";
-    console.log("[bulk] Checking for existing bulk operations...");
-    try {
-      const listResp = await admin.graphql(BULK_OPERATIONS_LIST);
-      const listJson: any = await listResp.json();
-      const existingOps = listJson?.data?.bulkOperations?.nodes ?? [];
-      const activeOps = existingOps.filter((op: any) => !TERMINAL_STATUSES.has(op.status));
+    await cancelExistingBulkOps(admin, "[bulk]");
 
-      if (activeOps.length > 0) {
-        console.log(`[bulk] Found ${activeOps.length} active operation(s), canceling...`);
-        for (const op of activeOps) {
-          console.log(`[bulk] Canceling ${op.id} (${op.status})`);
-          await admin.graphql(BULK_OPERATION_CANCEL, { variables: { id: op.id } });
-        }
-        // Wait for all to reach terminal state
-        for (let attempt = 0; attempt < 30; attempt++) {
-          await sleep(1000);
-          const checkResp = await admin.graphql(BULK_OPERATIONS_LIST);
-          const checkJson: any = await checkResp.json();
-          const checkOps = checkJson?.data?.bulkOperations?.nodes ?? [];
-          const stillActive = checkOps.filter((op: any) => !TERMINAL_STATUSES.has(op.status));
-          if (stillActive.length === 0) break;
-        }
-      }
-    } catch (err) {
-      console.warn("[bulk] Failed to check/cancel existing:", err);
-    }
-
-    // Initialize sub-operations
+    // Initialize sub-operations up front so the UI can see them immediately.
     const now = Date.now();
-    state.bulk.operations = jsonlChunks.map((_, i) => ({
+    state.bulk.operations = plan.chunks.map((chunk, i) => ({
       index: i,
-      status: "PREPARING",
+      status: "QUEUED",
       completed: 0,
-      total: chunkSizes[i]!,
+      total: chunk.productEnd - chunk.productStart,
       startedAt: now,
     }));
+    state.bulk.queuedChunks = plan.chunks.length;
 
-    // Step 1: Submit all chunks sequentially (each needs its own staged upload)
-    state.bulk.status = "UPLOADING";
+    // Wave 1: first MAX_BULK_OPS chunks become the starting batch. The rest
+    // wait in the queue and are claimed by `pollBulkBenchmarks` as running
+    // ops complete.
+    const firstWaveCount = Math.min(MAX_BULK_OPS, plan.chunks.length);
+    state.bulk.status = "PREPARING";
+    state.bulk.preparation.stage = "generating";
+    state.bulk.preparation.startedAt = Date.now();
     pushTimeline(state);
 
-    let successCount = 0;
-    for (let i = 0; i < jsonlChunks.length; i++) {
+    const preparedChunks: Array<{ chunkIndex: number; stagedPath: string; bytes: number }> = [];
+    for (let i = 0; i < firstWaveCount; i++) {
       const subOp = state.bulk.operations[i]!;
+      state.bulk.preparation.stage = "generating";
+      state.bulk.preparation.message =
+        `Generating chunk ${i + 1} of ${plan.chunks.length}`;
+      subOp.status = "GENERATING";
+
+      const { jsonl, bytes } = materializeChunk(plan, i);
+      state.bulk.preparation.generatedChunks = i + 1;
+
+      state.bulk.preparation.stage = "uploading";
+      state.bulk.preparation.message =
+        `Uploading chunk ${i + 1} of ${plan.chunks.length} ` +
+        `(${(bytes / 1024 / 1024).toFixed(1)} MB)`;
       subOp.status = "UPLOADING";
-      try {
-        const operationId = await submitOneChunk(admin, i, jsonlChunks[i]!);
-        if (operationId) {
-          subOp.operationId = operationId;
-          subOp.status = "CREATED";
-          successCount++;
-        } else {
-          subOp.status = "FAILED";
-          subOp.error = "Failed to submit";
-          subOp.finishedAt = Date.now();
-        }
-      } catch (err) {
+      subOp.uploadBytes = bytes;
+
+      const result = await stageAndUploadChunk(admin, i, jsonl);
+      if (!result) {
         subOp.status = "FAILED";
-        subOp.error = err instanceof Error ? err.message : String(err);
+        subOp.error = "Failed to upload";
         subOp.finishedAt = Date.now();
-        console.error(`[bulk #${i}] Submit threw:`, err);
+        continue;
       }
+      preparedChunks.push({ chunkIndex: i, stagedPath: result.stagedPath, bytes: result.bytes });
+      subOp.status = "UPLOADED";
+      state.bulk.preparation.uploadedChunks += 1;
+      state.bulk.preparation.uploadedBytes += result.bytes;
     }
 
-    if (successCount === 0) {
+    if (preparedChunks.length === 0) {
       state.bulk.status = "FAILED";
-      state.bulk.error = "All bulk operations failed to submit";
+      state.bulk.error = "All wave-1 bulk uploads failed";
       state.bulk.done = true;
       state.bulk.finishedAt = Date.now();
       return false;
     }
 
-    console.log(`[bulk] ${successCount}/${jsonlChunks.length} operations submitted`);
-
-    // Step 2: Wait for all submitted ops to reach RUNNING
+    // Wave 1 start: kick off each prepared op. Sequential + quick — just
+    // one `bulkOperationRunMutation` per prepared chunk.
+    state.bulk.preparation.stage = "ready";
+    state.bulk.preparation.message =
+      `Starting ${preparedChunks.length} bulk operation(s)`;
     state.bulk.status = "STARTING";
     pushTimeline(state);
 
-    const activeOps = state.bulk.operations.filter((op) => op.operationId);
+    for (const prepared of preparedChunks) {
+      const subOp = state.bulk.operations[prepared.chunkIndex]!;
+      const opId = await startBulkOpFromStagedPath(admin, prepared.chunkIndex, prepared.stagedPath);
+      if (opId) {
+        subOp.operationId = opId;
+        subOp.status = "CREATED";
+        state.bulk.queuedChunks = Math.max(0, state.bulk.queuedChunks - 1);
+      } else {
+        subOp.status = "FAILED";
+        subOp.error = "Failed to start";
+        subOp.finishedAt = Date.now();
+      }
+    }
+
+    const started = state.bulk.operations.filter((op) => op.operationId);
+    if (started.length === 0) {
+      state.bulk.status = "FAILED";
+      state.bulk.error = "All wave-1 bulk ops failed to start";
+      state.bulk.done = true;
+      state.bulk.finishedAt = Date.now();
+      return false;
+    }
+
+    // Wait briefly for the started ops to reach RUNNING so the benchmark
+    // clock starts from a realistic point. Same logic as the old
+    // `submitBulkBenchmarks` STARTING loop, just bounded.
     for (let attempt = 0; attempt < 60; attempt++) {
       await sleep(1000);
-      const pending = activeOps.filter((op) => op.status !== "RUNNING" && !TERMINAL_STATUSES.has(op.status));
+      const pending = started.filter(
+        (op) => op.status !== "RUNNING" && !TERMINAL_STATUSES.has(op.status),
+      );
       if (pending.length === 0) break;
-
       try {
-        const pendingIds = pending.map((op) => op.operationId!.replace("gid://shopify/BulkOperation/", ""));
+        const pendingIds = pending.map((op) =>
+          op.operationId!.replace("gid://shopify/BulkOperation/", ""),
+        );
         const idsQuery = pendingIds.map((id) => `id:${id}`).join(" OR ");
         const resp = await admin.graphql(BULK_OPERATIONS_POLL, { variables: { ids: idsQuery } });
         const json: any = await resp.json();
@@ -667,7 +922,6 @@ export async function submitBulkBenchmarks(
         for (const node of nodes) {
           if (node?.id) nodeMap.set(node.id, node);
         }
-
         for (const subOp of pending) {
           const op = nodeMap.get(subOp.operationId!);
           if (op) {
@@ -678,20 +932,90 @@ export async function submitBulkBenchmarks(
             }
           }
         }
-      } catch { /* retry */ }
+      } catch {
+        /* retry */
+      }
     }
 
-    const runningOps = state.bulk.operations.filter((op) => op.status === "RUNNING");
-    console.log(`[bulk] ${runningOps.length}/${jsonlChunks.length} operations now RUNNING`);
-    state.bulk.status = runningOps.length > 0 ? "RUNNING" : "FAILED";
-
-    return runningOps.length > 0;
+    state.bulk.preparation.finishedAt = Date.now();
+    state.bulk.status = "RUNNING";
+    return true;
   } catch (error) {
-    console.error("[bulk] submitBulkBenchmarks threw:", error);
+    console.error("[bulk] prepareBulkBenchmark threw:", error);
     state.bulk.status = "FAILED";
     state.bulk.error = error instanceof Error ? error.message : String(error);
     state.bulk.done = true;
     state.bulk.finishedAt = Date.now();
+    return false;
+  }
+}
+
+/** @deprecated kept for back-compat with the old API shape. Prefer prepareBulkBenchmark. */
+export async function submitBulkBenchmarks(
+  admin: AdminGraphQL,
+  benchmarkId: string,
+  _jsonlChunks: string[],
+  _chunkSizes: number[],
+): Promise<boolean> {
+  return prepareBulkBenchmark(admin, benchmarkId);
+}
+
+/**
+ * Generate + upload + start the next queued chunk in the plan. Called by the
+ * poll loop whenever a running op reaches a terminal state, so queued
+ * chunks keep the in-flight count at {@link MAX_BULK_OPS}.
+ */
+async function startNextQueuedChunk(
+  admin: AdminGraphQL,
+  benchmarkId: string,
+): Promise<boolean> {
+  const state = getBenchmark(benchmarkId);
+  if (!state) return false;
+  const plan = state.plan;
+  if (!plan) return false;
+  // Find the next chunk index that has no operation yet and isn't FAILED.
+  const next = state.bulk.operations.find(
+    (op) => op.status === "QUEUED" && !op.operationId,
+  );
+  if (!next) return false;
+
+  const label = `[bulk #${next.index}]`;
+  try {
+    next.status = "GENERATING";
+    const { jsonl, bytes } = materializeChunk(plan, next.index);
+    state.bulk.preparation.generatedChunks += 1;
+
+    next.status = "UPLOADING";
+    next.uploadBytes = bytes;
+    const result = await stageAndUploadChunk(admin, next.index, jsonl);
+    if (!result) {
+      next.status = "FAILED";
+      next.error = "Failed to upload";
+      next.finishedAt = Date.now();
+      return false;
+    }
+    state.bulk.preparation.uploadedChunks += 1;
+    state.bulk.preparation.uploadedBytes += result.bytes;
+
+    next.status = "UPLOADED";
+    const opId = await startBulkOpFromStagedPath(admin, next.index, result.stagedPath);
+    if (!opId) {
+      next.status = "FAILED";
+      next.error = "Failed to start";
+      next.finishedAt = Date.now();
+      return false;
+    }
+    next.operationId = opId;
+    next.status = "CREATED";
+    next.startedAt = Date.now();
+    state.bulk.queuedChunks = Math.max(0, state.bulk.queuedChunks - 1);
+    console.log(`${label} Queued chunk now started as ${opId}`);
+    return true;
+  } catch (err) {
+    next.status = "FAILED";
+    next.error = err instanceof Error ? err.message : String(err);
+    next.finishedAt = Date.now();
+    console.error(`${label} startNextQueuedChunk threw:`, err);
     return false;
   }
 }
@@ -740,9 +1064,12 @@ export async function pollBulkBenchmarks(
     const activeOps = currentState.bulk.operations.filter(
       (op) => op.operationId && !TERMINAL_STATUSES.has(op.status),
     );
+    const queuedOps = currentState.bulk.operations.filter(
+      (op) => op.status === "QUEUED" && !op.operationId,
+    );
 
-    if (activeOps.length === 0) {
-      // All done
+    if (activeOps.length === 0 && queuedOps.length === 0) {
+      // All done — nothing running and nothing waiting
       currentState.bulk.done = true;
       currentState.bulk.finishedAt = Date.now();
       const allCompleted = currentState.bulk.operations.every((op) => op.status === "COMPLETED");
@@ -754,6 +1081,17 @@ export async function pollBulkBenchmarks(
       pushTimeline(currentState);
       console.log(`[bulk] All operations finished. Total: ${currentState.bulk.completed}/${currentState.bulk.total}`);
       return;
+    }
+
+    // If everything that was running has finished but there are still chunks
+    // waiting, spin up a refill wave synchronously before the next poll so
+    // the active pool doesn't sit empty.
+    if (activeOps.length === 0 && queuedOps.length > 0) {
+      const slots = Math.min(MAX_BULK_OPS, queuedOps.length);
+      for (let i = 0; i < slots; i++) {
+        await startNextQueuedChunk(admin, benchmarkId);
+      }
+      continue;
     }
 
     try {
@@ -793,10 +1131,30 @@ export async function pollBulkBenchmarks(
           subOp.finishedAt = Date.now();
           if (op.status === "COMPLETED") {
             subOp.completed = subOp.total;
+            if (typeof op.url === "string" && op.url) subOp.resultUrl = op.url;
           } else {
             subOp.error = `${op.status}${op.errorCode ? ` (${op.errorCode})` : ""}`;
           }
           console.log(`[bulk #${subOp.index}] Finished: ${op.status} rootObjects=${rootCount}`);
+        }
+      }
+
+      // Whenever a slot opens up (any op reached terminal state), start
+      // generating + uploading the next queued chunk so we keep the
+      // concurrency at MAX_BULK_OPS. We fire these sequentially — the
+      // staged upload is the slow part and running two at once doesn't
+      // buy us anything.
+      const stillActive = currentState.bulk.operations.filter(
+        (op) => op.operationId && !TERMINAL_STATUSES.has(op.status),
+      ).length;
+      const stillQueued = currentState.bulk.operations.some(
+        (op) => op.status === "QUEUED" && !op.operationId,
+      );
+      const freeSlots = Math.max(0, MAX_BULK_OPS - stillActive);
+      if (freeSlots > 0 && stillQueued) {
+        for (let i = 0; i < freeSlots; i++) {
+          const started = await startNextQueuedChunk(admin, benchmarkId);
+          if (!started) break;
         }
       }
 
@@ -849,6 +1207,238 @@ export async function pollBulkBenchmarks(
         return;
       }
     }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Query Benchmark Runners — export every product
+// ---------------------------------------------------------------------------
+
+/**
+ * Best-effort preflight: ask Shopify how many products exist so the UI can
+ * render a real progress bar. Falls back to 0 (indeterminate) on failure.
+ */
+export async function fetchProductsCount(admin: AdminGraphQL): Promise<number> {
+  try {
+    const resp = await admin.graphql(PRODUCTS_COUNT_QUERY);
+    const json: any = await resp.json();
+    const count = json?.data?.productsCount?.count;
+    return typeof count === "number" ? count : 0;
+  } catch (err) {
+    console.warn("[query] Failed to fetch productsCount:", err);
+    return 0;
+  }
+}
+
+/**
+ * Walks `products(first: N, after: cursor)` with the full field selection and
+ * drains every page. Uses the same {@link RateController} as the mutation
+ * runner so we benchmark against the actual point budget, not a fixed
+ * requests/second cap — a paginated query with rich fields costs 50-150
+ * points per page depending on the data, so req/sec is meaningless.
+ */
+export async function runSyncQueryBenchmark(
+  admin: AdminGraphQL,
+  benchmarkId: string,
+  pageSize: number,
+) {
+  const state = getBenchmark(benchmarkId);
+  if (!state) return;
+
+  const controller = new RateController();
+  let cursor: string | null = null;
+  let hasNext = true;
+  const startedAt = Date.now();
+
+  console.log(`[sync-query] Starting pagination with pageSize=${pageSize}`);
+
+  while (hasNext) {
+    const currentState = getBenchmark(benchmarkId);
+    if (!currentState) return;
+
+    // Estimate cost for budgeting before the request. Each page costs
+    // roughly `avgCost` points; if we have no data yet, guess high to be
+    // safe against large bursts.
+    const estCost = controller.getAvgCost() || 50;
+    await controller.waitForBudget(estCost);
+
+    let attempt = 0;
+    while (attempt < 4) {
+      const requestStart = Date.now();
+      try {
+        const response = await admin.graphql(PRODUCTS_PAGINATED_QUERY, {
+          variables: { first: pageSize, after: cursor },
+        });
+        const latencyMs = Date.now() - requestStart;
+        const json: any = await response.json();
+
+        if (json?.errors?.length) {
+          const throttled = json.errors.some((e: any) =>
+            String(e?.message ?? "").toLowerCase().includes("throttl"),
+          );
+          if (throttled) {
+            controller.recordThrottle();
+            currentState.sync.throttles++;
+            attempt++;
+            const backoff = Math.min(2000 * Math.pow(1.5, attempt - 1), 15000);
+            await sleep(backoff);
+            continue;
+          }
+          currentState.sync.errors++;
+          throw new Error(json.errors[0].message);
+        }
+
+        const throttleStatus = json?.extensions?.cost?.throttleStatus;
+        if (throttleStatus) controller.updateFromResponse(throttleStatus);
+        const actualCost: number | undefined = json?.extensions?.cost?.actualQueryCost;
+        controller.recordSuccess(latencyMs, actualCost);
+        if (typeof actualCost === "number" && actualCost > 0) {
+          currentState.sync.pointsConsumed += actualCost;
+        }
+        currentState.sync.avgCost = controller.getAvgCost();
+        currentState.sync.restoreRate = controller.getRestoreRate();
+
+        const edges = json?.data?.products?.edges ?? [];
+        const pageInfo = json?.data?.products?.pageInfo;
+        currentState.sync.completed += edges.length;
+        // Keep total at least as large as what we've seen — if the preflight
+        // count missed recent products we still render a sensible bar.
+        if (currentState.sync.completed > currentState.sync.total) {
+          currentState.sync.total = currentState.sync.completed;
+        }
+        cursor = pageInfo?.endCursor ?? null;
+        hasNext = !!pageInfo?.hasNextPage;
+        pushTimeline(currentState);
+        break;
+      } catch (err) {
+        attempt++;
+        if (attempt >= 4) {
+          console.error(`[sync-query] Giving up after ${attempt} attempts:`, err);
+          currentState.sync.errors++;
+          hasNext = false;
+          break;
+        }
+        await sleep(1000 * attempt);
+      }
+    }
+  }
+
+  const finalState = getBenchmark(benchmarkId);
+  if (finalState) {
+    finalState.sync.done = true;
+    finalState.sync.finishedAt = Date.now();
+    finalState.sync.avgConcurrency = 1; // paginated — one in-flight at a time
+    const duration = (finalState.sync.finishedAt - startedAt) / 1000;
+    const ptsPerSec = finalState.sync.pointsConsumed / Math.max(duration, 0.001);
+    console.log(
+      `[sync-query] Done: ${finalState.sync.completed} products, ` +
+      `${finalState.sync.pointsConsumed.toFixed(0)} pts ` +
+      `(${ptsPerSec.toFixed(0)} pts/sec), ` +
+      `${duration.toFixed(1)}s`,
+    );
+    pushTimeline(finalState);
+  }
+}
+
+/**
+ * Fire a single `bulkOperationRunQuery` and poll it to completion.
+ *
+ * Shopify allows only one bulk *query* operation in flight per shop+app at
+ * a time (separate from the mutation concurrency cap). So this is always a
+ * single op, not a fan-out like the mutation path.
+ */
+export async function runBulkQueryBenchmark(
+  admin: AdminGraphQL,
+  benchmarkId: string,
+): Promise<void> {
+  const state = getBenchmark(benchmarkId);
+  if (!state) return;
+
+  try {
+    // Cancel any stale bulk ops first so we're not stuck behind a previous run.
+    await cancelExistingBulkOps(admin, "[bulk-query]");
+
+    // Start the bulk query.
+    state.bulk.status = "STARTING";
+    state.bulk.startedAt = Date.now();
+    const startResp = await admin.graphql(BULK_OPERATION_RUN_QUERY, {
+      variables: { query: PRODUCTS_BULK_QUERY },
+    });
+    const startJson: any = await startResp.json();
+    const op = startJson?.data?.bulkOperationRunQuery?.bulkOperation;
+    const errors = startJson?.data?.bulkOperationRunQuery?.userErrors;
+    if (errors?.length || !op?.id) {
+      const msg = errors?.map((e: any) => e.message).join(", ") || "Failed to start bulk query";
+      state.bulk.status = "FAILED";
+      state.bulk.error = msg;
+      state.bulk.done = true;
+      state.bulk.finishedAt = Date.now();
+      return;
+    }
+    state.bulk.operations = [{
+      index: 0,
+      operationId: op.id,
+      status: op.status ?? "CREATED",
+      completed: 0,
+      total: state.bulk.total,
+      startedAt: Date.now(),
+    }];
+    state.bulk.status = "RUNNING";
+
+    // Poll until terminal. Here `rootObjectCount` counts products; `objectCount`
+    // counts every node (products + variants + metafields + etc.), so we use
+    // rootObjectCount for the "products processed" progress.
+    const idOnly = op.id.replace("gid://shopify/BulkOperation/", "");
+    while (true) {
+      await sleep(3000);
+      const currentState = getBenchmark(benchmarkId);
+      if (!currentState) return;
+      try {
+        const pollResp = await admin.graphql(BULK_OPERATIONS_POLL, {
+          variables: { ids: `id:${idOnly}` },
+        });
+        const pollJson: any = await pollResp.json();
+        const node = pollJson?.data?.bulkOperations?.nodes?.[0];
+        if (!node) continue;
+        const subOp = currentState.bulk.operations[0]!;
+        subOp.status = node.status;
+        const rootCount = parseInt(node.rootObjectCount || "0", 10);
+        subOp.completed = Number.isFinite(rootCount) ? rootCount : subOp.completed;
+        currentState.bulk.completed = subOp.completed;
+        if (node.createdAt) subOp.shopifyCreatedAt = node.createdAt;
+        if (node.completedAt) subOp.shopifyCompletedAt = node.completedAt;
+        pushTimeline(currentState);
+        if (TERMINAL_STATUSES.has(node.status)) {
+          subOp.finishedAt = Date.now();
+          if (node.status === "COMPLETED") {
+            subOp.completed = Math.max(subOp.completed, rootCount);
+            if (node.url) subOp.resultUrl = node.url;
+            currentState.bulk.completed = subOp.completed;
+            if (currentState.bulk.completed > currentState.bulk.total) {
+              currentState.bulk.total = currentState.bulk.completed;
+            }
+            currentState.bulk.status = "COMPLETED";
+          } else {
+            currentState.bulk.status = node.status;
+            currentState.bulk.error =
+              `${node.status}${node.errorCode ? ` (${node.errorCode})` : ""}`;
+            subOp.error = currentState.bulk.error;
+          }
+          currentState.bulk.done = true;
+          currentState.bulk.finishedAt = Date.now();
+          pushTimeline(currentState);
+          return;
+        }
+      } catch (err) {
+        console.warn("[bulk-query] Poll error:", err);
+      }
+    }
+  } catch (err) {
+    console.error("[bulk-query] Fatal:", err);
+    state.bulk.status = "FAILED";
+    state.bulk.error = err instanceof Error ? err.message : String(err);
+    state.bulk.done = true;
+    state.bulk.finishedAt = Date.now();
   }
 }
 

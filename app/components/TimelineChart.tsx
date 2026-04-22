@@ -22,6 +22,24 @@ interface TimelineChartProps {
   totalProducts: number;
 }
 
+function formatTimeLabel(seconds: number): string {
+  if (seconds < 60) return `${seconds}s`;
+  if (seconds < 3600) {
+    const m = Math.floor(seconds / 60);
+    const s = seconds % 60;
+    return s > 0 ? `${m}m ${s}s` : `${m}m`;
+  }
+  const h = Math.floor(seconds / 3600);
+  const m = Math.floor((seconds % 3600) / 60);
+  return m > 0 ? `${h}h ${m}m` : `${h}h`;
+}
+
+function getTimeAxisLabel(maxSeconds: number): string {
+  if (maxSeconds < 60) return "Seconds";
+  if (maxSeconds < 3600) return "Time (minutes)";
+  return "Time (hours)";
+}
+
 export function TimelineChart({ data, totalProducts }: TimelineChartProps) {
   // Determine how many bulk sub-ops exist
   const maxOps = data.reduce((max, p) => Math.max(max, p.bulkOps?.length || 0), 0);
@@ -47,6 +65,7 @@ export function TimelineChart({ data, totalProducts }: TimelineChartProps) {
     deduped.set(point.seconds, point);
   }
   const finalData = Array.from(deduped.values());
+  const maxSeconds = finalData.length > 0 ? Math.max(...finalData.map((d) => d.seconds)) : 0;
 
   if (finalData.length === 0) {
     return (
@@ -71,7 +90,8 @@ export function TimelineChart({ data, totalProducts }: TimelineChartProps) {
         <CartesianGrid strokeDasharray="3 3" stroke="var(--p-color-border, #e1e3e5)" />
         <XAxis
           dataKey="seconds"
-          label={{ value: "Seconds", position: "insideBottom", offset: -2 }}
+          label={{ value: getTimeAxisLabel(maxSeconds), position: "insideBottom", offset: -2 }}
+          tickFormatter={formatTimeLabel}
           tick={{ fontSize: 12 }}
         />
         <YAxis
@@ -80,6 +100,7 @@ export function TimelineChart({ data, totalProducts }: TimelineChartProps) {
           tick={{ fontSize: 12 }}
         />
         <Tooltip
+          labelFormatter={(value) => `Time: ${formatTimeLabel(value as number)}`}
           contentStyle={{
             backgroundColor: "var(--p-color-bg-surface, #fff)",
             border: "1px solid var(--p-color-border, #e1e3e5)",

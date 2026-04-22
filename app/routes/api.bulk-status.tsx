@@ -14,7 +14,14 @@ export interface BulkOpInfo {
   objectCount: string;
   rootObjectCount: string;
   fileSize: string | null;
+  /** Signed URL to the full JSONL result — only set when COMPLETED. */
   url: string | null;
+  /**
+   * Signed URL to a partial JSONL result — populated when an operation
+   * FAILED / CANCELED / EXPIRED but produced some output before it stopped.
+   * Useful for debugging why a bulk op died.
+   */
+  partialDataUrl: string | null;
   createdAt: string;
   completedAt: string | null;
 }

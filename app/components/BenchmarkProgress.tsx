@@ -14,7 +14,8 @@ interface BulkSubOp {
 }
 
 interface BenchmarkData {
-  config: { productCount: number; variantsPerProduct: number };
+  config: { productCount: number; variantsPerProduct: number; queryPageSize?: number };
+  type?: "mutations" | "queries";
   startedAt: number;
   sync: {
     completed: number;
@@ -25,6 +26,9 @@ interface BenchmarkData {
     finishedAt?: number;
     concurrency: number;
     throttles: number;
+    pointsConsumed?: number;
+    avgCost?: number;
+    restoreRate?: number;
   };
   bulk: {
     completed: number;
@@ -125,12 +129,27 @@ export function BenchmarkProgress({ data, onCancel, isCanceling, onRefresh, isRe
     data.bulk.finishedAt || 0,
   ) : Date.now()) - data.startedAt) / 1000;
 
+  const isQuery = data.type === "queries";
+  const unitLabel = isQuery ? "products" : "products";
+
   return (
     <>
       <s-section heading="Benchmark Running">
         <s-paragraph>
-          Creating <s-text type="strong">{data.config.productCount} products</s-text> with{" "}
-          {data.config.variantsPerProduct} variant(s) each. Both methods running simultaneously.
+          {isQuery ? (
+            <>
+              Exporting every product in the store. Sync paginates{" "}
+              <s-text type="strong">
+                {data.config.queryPageSize ?? 250}
+              </s-text>{" "}
+              products at a time; bulk runs a single server-side query.
+            </>
+          ) : (
+            <>
+              Creating <s-text type="strong">{data.config.productCount} products</s-text> with{" "}
+              {data.config.variantsPerProduct} variant(s) each. Both methods running simultaneously.
+            </>
+          )}
         </s-paragraph>
 
         <div style={{ marginTop: "16px" }}>
@@ -145,6 +164,9 @@ export function BenchmarkProgress({ data, onCancel, isCanceling, onRefresh, isRe
             errors={data.sync.errors}
             concurrency={data.sync.concurrency}
             throttles={data.sync.throttles}
+            pointsConsumed={data.sync.pointsConsumed}
+            restoreRate={data.sync.restoreRate}
+            unitLabel={unitLabel}
           />
           {data.bulk.operations.length > 1 ? (
             <BulkSegmentedProgress data={data} />
@@ -159,6 +181,7 @@ export function BenchmarkProgress({ data, onCancel, isCanceling, onRefresh, isRe
               color="#4CAF50"
               status={data.bulk.status}
               errors={data.bulk.error ? 1 : 0}
+              unitLabel={unitLabel}
             />
           )}
         </div>

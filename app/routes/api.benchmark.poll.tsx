@@ -20,13 +20,18 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   if (benchmark) {
     const done = benchmark.sync.done && benchmark.bulk.done;
 
+    // Strip the `plan` field from the bulk payload — it's server-side only
+    // and cheap to re-derive if ever needed. Keeps the poll response lean.
+    const { preparation, queuedChunks, ...bulkCore } = benchmark.bulk;
+
     return data({
       id: benchmark.id,
+      type: benchmark.type,
       status: done ? "completed" : "running",
       config: benchmark.config,
       startedAt: benchmark.startedAt,
       sync: benchmark.sync,
-      bulk: benchmark.bulk,
+      bulk: { ...bulkCore, preparation, queuedChunks },
       timeline: benchmark.timeline,
       done,
     });
@@ -44,10 +49,12 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     await failBenchmark(id, "Benchmark interrupted — server restarted during execution");
     return data({
       id: dbBenchmark.id,
+      type: dbBenchmark.type,
       status: "failed",
       config: {
         productCount: dbBenchmark.productCount,
         variantsPerProduct: dbBenchmark.variantsPerProduct,
+        queryPageSize: dbBenchmark.queryPageSize,
       },
       startedAt: new Date(dbBenchmark.createdAt).getTime(),
       sync: {
@@ -79,10 +86,12 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   // Completed or already failed — return DB data
   return data({
     id: dbBenchmark.id,
+    type: dbBenchmark.type,
     status: dbBenchmark.status,
     config: {
       productCount: dbBenchmark.productCount,
       variantsPerProduct: dbBenchmark.variantsPerProduct,
+      queryPageSize: dbBenchmark.queryPageSize,
     },
     startedAt: new Date(dbBenchmark.createdAt).getTime(),
     sync: {

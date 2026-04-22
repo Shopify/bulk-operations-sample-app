@@ -19,16 +19,18 @@ export async function createRunningBenchmark(state: BenchmarkState) {
     data: {
       id: state.id,
       status: "running",
+      type: state.type,
+      queryPageSize: state.config.queryPageSize ?? 250,
       productCount: state.config.productCount,
       variantsPerProduct: state.config.variantsPerProduct,
       syncCompleted: 0,
-      syncTotal: state.config.productCount,
+      syncTotal: state.sync.total,
       syncErrors: 0,
       syncDuration: 0,
       syncAvgConcurrency: 0,
       syncThrottles: 0,
       bulkCompleted: 0,
-      bulkTotal: state.config.productCount,
+      bulkTotal: state.bulk.total,
       bulkStatus: "PREPARING",
       bulkDuration: 0,
       bulkOperationCount: 0,
@@ -36,6 +38,8 @@ export async function createRunningBenchmark(state: BenchmarkState) {
       timeline: "[]",
       winner: "pending",
       speedup: 0,
+      autoCleanup: state.autoCleanup,
+      productTag: state.productTag,
     },
   });
 }
@@ -111,6 +115,53 @@ export async function completeBenchmark(state: BenchmarkState) {
       timeline: JSON.stringify(state.timeline),
       winner,
       speedup: Math.round(speedup * 100) / 100,
+      syncProductIds: JSON.stringify(state.sync.createdProductIds),
+      bulkProductIds: JSON.stringify(state.bulk.createdProductIds),
+    },
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Cleanup status updates
+// ---------------------------------------------------------------------------
+
+export async function markCleanupPending(id: string) {
+  return prisma.benchmark.update({
+    where: { id },
+    data: { cleanupStatus: "pending", cleanupError: null },
+  });
+}
+
+export async function markCleanupRunning(id: string, operationId: string) {
+  return prisma.benchmark.update({
+    where: { id },
+    data: {
+      cleanupStatus: "running",
+      cleanupStartedAt: new Date(),
+      cleanupOperationId: operationId,
+      cleanupError: null,
+    },
+  });
+}
+
+export async function markCleanupCompleted(id: string, deletedCount: number) {
+  return prisma.benchmark.update({
+    where: { id },
+    data: {
+      cleanupStatus: "completed",
+      cleanupFinishedAt: new Date(),
+      cleanupDeletedCount: deletedCount,
+    },
+  });
+}
+
+export async function markCleanupFailed(id: string, error: string) {
+  return prisma.benchmark.update({
+    where: { id },
+    data: {
+      cleanupStatus: "failed",
+      cleanupFinishedAt: new Date(),
+      cleanupError: error,
     },
   });
 }
@@ -125,6 +176,22 @@ export async function failBenchmark(id: string, error?: string) {
     data: {
       status: "failed",
       bulkError: error ?? "Benchmark interrupted — server may have restarted",
+    },
+  });
+}
+
+/**
+ * Cancel — mark as cancelled-by-user. Distinct from `failBenchmark` so the
+ * history page can render a neutral badge (and the summary row "Canceled by
+ * user" label) rather than a critical "Failed" one for something the user
+ * explicitly asked to stop.
+ */
+export async function cancelBenchmark(id: string, reason = "Canceled by user") {
+  return prisma.benchmark.update({
+    where: { id },
+    data: {
+      status: "cancelled",
+      bulkError: reason,
     },
   });
 }

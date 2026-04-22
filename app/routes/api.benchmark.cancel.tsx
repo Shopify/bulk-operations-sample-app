@@ -2,7 +2,7 @@ import type { ActionFunctionArgs } from "react-router";
 import { data } from "react-router";
 import { authenticate } from "../shopify.server";
 import { getBenchmark } from "../lib/benchmark.server";
-import { failBenchmark, getBenchmarkById } from "../lib/benchmark-db.server";
+import { cancelBenchmark, getBenchmarkById } from "../lib/benchmark-db.server";
 import { BULK_OPERATION_CANCEL } from "../lib/graphql/mutations";
 
 export const action = async ({ request }: ActionFunctionArgs) => {
@@ -41,11 +41,12 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     benchmark.bulk.error = "Canceled by user";
   }
 
-  // Update DB
+  // Update DB — use `cancelBenchmark` (not `failBenchmark`) so the history
+  // page can distinguish user cancellations from genuine failures.
   try {
     const dbBenchmark = await getBenchmarkById(benchmarkId);
     if (dbBenchmark && dbBenchmark.status === "running") {
-      await failBenchmark(benchmarkId, "Canceled by user");
+      await cancelBenchmark(benchmarkId);
     }
   } catch (err) {
     console.warn("[cancel] Failed to update DB:", err);

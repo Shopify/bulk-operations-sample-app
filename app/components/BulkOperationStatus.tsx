@@ -135,16 +135,22 @@ export function BulkOperationStatus() {
         <s-table variant="auto">
           <s-table-header-row>
             <s-table-header list-slot="primary">Operation</s-table-header>
+            <s-table-header list-slot="labeled">Type</s-table-header>
             <s-table-header list-slot="labeled">Status</s-table-header>
             <s-table-header list-slot="labeled">Objects</s-table-header>
             <s-table-header list-slot="labeled">Size</s-table-header>
             <s-table-header list-slot="labeled">Duration</s-table-header>
             <s-table-header list-slot="labeled">Created</s-table-header>
+            <s-table-header list-slot="labeled">Result</s-table-header>
           </s-table-header-row>
           <s-table-body>
             {operations.map((op) => {
               const shortId = op.id.replace("gid://shopify/BulkOperation/", "#");
               const isActive = !TERMINAL_STATUSES.has(op.status);
+              // op.type is the Shopify-side enum, e.g. "MUTATION" or "QUERY".
+              // Display it as a compact badge so the user can tell the two
+              // flavours of bulk op apart at a glance.
+              const typeLabel = op.type === "MUTATION" ? "Mutation" : op.type === "QUERY" ? "Query" : op.type;
               return (
                 <s-table-row key={op.id}>
                   <s-table-cell>
@@ -164,6 +170,11 @@ export function BulkOperationStatus() {
                     )}
                   </s-table-cell>
                   <s-table-cell>
+                    <s-badge tone={(op.type === "MUTATION" ? "info" : "success") as any}>
+                      {typeLabel}
+                    </s-badge>
+                  </s-table-cell>
+                  <s-table-cell>
                     <s-badge tone={statusTone(op.status) as any}>{op.status}</s-badge>
                     {op.errorCode && (
                       <> <s-badge tone="critical">{op.errorCode}</s-badge></>
@@ -173,6 +184,32 @@ export function BulkOperationStatus() {
                   <s-table-cell>{op.fileSize ? `${(parseInt(op.fileSize, 10) / 1024).toFixed(0)} KB` : "—"}</s-table-cell>
                   <s-table-cell>{formatDuration(op.createdAt, op.completedAt)}</s-table-cell>
                   <s-table-cell>{formatTimeAgo(op.createdAt)}</s-table-cell>
+                  <s-table-cell>
+                    {op.url ? (
+                      // COMPLETED ops get a signed URL to the full JSONL result.
+                      <s-button
+                        variant="secondary"
+                        href={op.url}
+                        target="_blank"
+                        icon="download"
+                      >
+                        Download
+                      </s-button>
+                    ) : op.partialDataUrl ? (
+                      // Failed/canceled ops may still have emitted some JSONL
+                      // before they stopped — this is surfaced as partialDataUrl.
+                      <s-button
+                        variant="secondary"
+                        href={op.partialDataUrl}
+                        target="_blank"
+                        icon="download"
+                      >
+                        Partial
+                      </s-button>
+                    ) : (
+                      <s-text color="subdued">—</s-text>
+                    )}
+                  </s-table-cell>
                 </s-table-row>
               );
             })}

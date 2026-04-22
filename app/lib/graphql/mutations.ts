@@ -6,6 +6,106 @@
  * - PRODUCT_CREATE_BULK_MUTATION: plain string for bulkOperationRunMutation's mutation param
  */
 
+/**
+ * Field selection used by both the sync pagination and bulk query paths.
+ * Mirrors the mutation input shape so we're measuring an apples-to-apples
+ * "export every product we just created" workload: title, descriptionHtml,
+ * SEO, tags, options, metafields, and every variant with its pricing data.
+ */
+export const PRODUCT_QUERY_FIELDS = `
+  id
+  handle
+  title
+  descriptionHtml
+  vendor
+  productType
+  tags
+  status
+  createdAt
+  updatedAt
+  onlineStoreUrl
+  seo { title description }
+  options { id name position values }
+  metafields(first: 20) { edges { node { namespace key type value } } }
+  variants(first: 100) {
+    edges {
+      node {
+        id
+        title
+        sku
+        barcode
+        price
+        compareAtPrice
+        position
+        availableForSale
+        inventoryQuantity
+        selectedOptions { name value }
+      }
+    }
+  }
+  media(first: 10) {
+    edges {
+      node {
+        id
+        mediaContentType
+      }
+    }
+  }
+`;
+
+/**
+ * Sync path: paginate through every product with the full field selection.
+ * The `products` root connection is the canonical way to export products.
+ */
+export const PRODUCTS_PAGINATED_QUERY = `#graphql
+  query paginatedProducts($first: Int!, $after: String) {
+    products(first: $first, after: $after) {
+      edges {
+        cursor
+        node {
+          ${PRODUCT_QUERY_FIELDS}
+        }
+      }
+      pageInfo { hasNextPage endCursor }
+    }
+  }
+`;
+
+/**
+ * Bulk query equivalent of {@link PRODUCTS_PAGINATED_QUERY}. Passed to
+ * `bulkOperationRunQuery`. Bulk queries don't support pagination args —
+ * Shopify walks the whole connection server-side, so we drop `first`/`after`.
+ * Nested connections are emitted as separate JSONL lines with `__parentId`.
+ */
+export const PRODUCTS_BULK_QUERY = `{
+  products {
+    edges {
+      node {
+        ${PRODUCT_QUERY_FIELDS}
+      }
+    }
+  }
+}`;
+
+/**
+ * Lightweight count query used to seed the sync pagination runner with a
+ * total so the UI can render a real progress bar.
+ *
+ * `productsCount` on QueryRoot caps its response at 10,000 by default
+ * (Shopify's `count` API throws an error if more matches exist than the
+ * limit allows). Passing `limit: null` opts into an uncapped count so very
+ * large stores don't silently report 10,000. Trade-off: null-limit count is
+ * slower on the server because it has to fully resolve instead of short-
+ * circuiting at 10k. For the benchmark seed that's fine — we're going to
+ * paginate every product anyway, so waiting a second or two to get an
+ * accurate total is worth it.
+ */
+export const PRODUCTS_COUNT_QUERY = `#graphql
+  query productsCount {
+    productsCount(limit: null) { count }
+  }
+`;
+
 /** Sync path: create a single product via admin.graphql() */
 export const PRODUCT_CREATE = `#graphql
   mutation productCreate($product: ProductCreateInput!) {
@@ -126,10 +226,17 @@ export const CURRENT_BULK_OPERATION = `#graphql
   }
 `;
 
-/** List recent bulk mutation operations */
+/**
+ * List recent bulk operations — both mutations and queries.
+ *
+ * We deliberately don't filter by `operation_type` here: the bulk ops page
+ * shows everything, and the benchmark/cleanup flows use this list to cancel
+ * any non-terminal ops before starting their own (both kinds can conflict
+ * with a new run since Shopify caps concurrent ops per shop+app).
+ */
 export const BULK_OPERATIONS_LIST = `#graphql
   query bulkOperationsList {
-    bulkOperations(first: 250, sortKey: CREATED_AT, reverse: true, query: "operation_type:mutation") {
+    bulkOperations(first: 250, sortKey: CREATED_AT, reverse: true) {
       nodes {
         id
         status
@@ -141,6 +248,34 @@ export const BULK_OPERATIONS_LIST = `#graphql
         errorCode
         fileSize
         url
+        partialDataUrl
+      }
+    }
+  }
+`;
+
+/** Bulk mutation for deleting products (used by cleanup + nuke). */
+export const PRODUCT_DELETE_BULK_MUTATION = `mutation productDelete($input: ProductDeleteInput!) {
+  productDelete(input: $input) {
+    deletedProductId
+    userErrors {
+      field
+      message
+    }
+  }
+}`;
+
+/** Start a bulk QUERY operation (used to list all products for the nuke option) */
+export const BULK_OPERATION_RUN_QUERY = `#graphql
+  mutation bulkOperationRunQuery($query: String!) {
+    bulkOperationRunQuery(query: $query) {
+      bulkOperation {
+        id
+        status
+      }
+      userErrors {
+        field
+        message
       }
     }
   }

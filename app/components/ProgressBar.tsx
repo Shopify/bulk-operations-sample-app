@@ -14,6 +14,16 @@ interface ProgressBarProps {
   concurrency?: number;
   /** Number of throttle events (sync only) */
   throttles?: number;
+  /** Points consumed against the rate-limit bucket (sync only) */
+  pointsConsumed?: number;
+  /** Observed restore rate in pts/sec (sync only) — what the bucket refills at */
+  restoreRate?: number;
+  /**
+   * Label for each object — defaults to "products". Query benchmarks show
+   * "objects" since a paginated query returns products but bulk emits the
+   * nested objects too.
+   */
+  unitLabel?: string;
 }
 
 export function ProgressBar({
@@ -28,10 +38,19 @@ export function ProgressBar({
   errors,
   concurrency,
   throttles,
+  pointsConsumed,
+  restoreRate,
+  unitLabel = "products",
 }: ProgressBarProps) {
   const percent = total > 0 ? Math.min(100, (completed / total) * 100) : 0;
   const elapsed = ((finishedAt || Date.now()) - startedAt) / 1000;
   const rate = elapsed > 0 ? completed / elapsed : 0;
+  const ptsPerSec = pointsConsumed !== undefined && elapsed > 0
+    ? pointsConsumed / elapsed
+    : null;
+  const budgetPercent = ptsPerSec !== null && restoreRate
+    ? Math.min(100, Math.round((ptsPerSec / restoreRate) * 100))
+    : null;
 
   return (
     <div style={{ marginBottom: "16px" }}>
@@ -59,8 +78,14 @@ export function ProgressBar({
           {throttles ? <s-badge tone="warning">{throttles} throttled</s-badge> : null}
         </s-stack>
         <s-text color="subdued">
-          {completed}/{total} products &middot; {rate.toFixed(1)}/sec &middot;{" "}
-          {formatElapsed(elapsed)}
+          {completed}/{total} {unitLabel} &middot; {rate.toFixed(1)}/sec
+          {ptsPerSec !== null && (
+            <>
+              {" "}&middot; {Math.round(ptsPerSec).toLocaleString()} pts/sec
+              {budgetPercent !== null && ` (${budgetPercent}% of cap)`}
+            </>
+          )}
+          {" "}&middot; {formatElapsed(elapsed)}
         </s-text>
       </div>
       <div

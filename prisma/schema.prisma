@@ -38,6 +38,15 @@ model Benchmark {
   createdAt           DateTime @default(now())
   updatedAt           DateTime @updatedAt
   status              String   @default("running") // running, completed, failed
+
+  /// Benchmark kind. `mutations` = productCreate race (sync vs bulk);
+  /// `queries` = exporting every product (sync paginated vs bulk query).
+  type                String   @default("mutations") // mutations | queries
+
+  /// For query benchmarks: `first` arg on the paginated products query.
+  /// Ignored for mutation benchmarks.
+  queryPageSize       Int      @default(250)
+
   productCount        Int
   variantsPerProduct  Int
   syncCompleted       Int      @default(0)
@@ -56,4 +65,30 @@ model Benchmark {
   timeline            String   @default("[]") // JSON string of TimelinePoint[]
   winner              String   @default("pending") // pending, sync, bulk, unknown
   speedup             Float    @default(0) // ratio
+
+  // Cleanup
+  autoCleanup         Boolean  @default(false)
+  productTag          String   @default("")      // e.g. "benchmark-a1b2c3" — safety-net tag on every created product
+  syncProductIds      String   @default("[]")    // JSON array of product gids created via sync path
+  bulkProductIds      String   @default("[]")    // JSON array of product gids created via bulk path
+  cleanupStatus       String   @default("none")  // none | pending | running | completed | failed
+  cleanupStartedAt    DateTime?
+  cleanupFinishedAt   DateTime?
+  cleanupOperationId  String?                    // bulk productDelete op id
+  cleanupDeletedCount Int      @default(0)
+  cleanupError        String?
+}
+
+// Tracks the "nuclear" delete-all-products-in-store operations.
+model NukeRun {
+  id                  String   @id @default(uuid())
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+  status              String   @default("pending") // pending | querying | deleting | completed | failed
+  queryOperationId    String?                       // bulk query op id (list products)
+  deleteOperationId   String?                       // bulk productDelete op id
+  productCount        Int      @default(0)          // discovered count
+  deletedCount        Int      @default(0)
+  finishedAt          DateTime?
+  error               String?
 }

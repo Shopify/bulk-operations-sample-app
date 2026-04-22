@@ -1,269 +1,216 @@
-import { useState, useEffect, useCallback, useRef } from "react";
 import type { LoaderFunctionArgs, HeadersFunction } from "react-router";
 import { useLoaderData } from "react-router";
 import { data } from "react-router";
-import { useAppBridge } from "@shopify/app-bridge-react";
 import { authenticate } from "../shopify.server";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import { getRunningBenchmark } from "../lib/benchmark-db.server";
-import { BenchmarkForm } from "../components/BenchmarkForm";
-import { BenchmarkProgress } from "../components/BenchmarkProgress";
-import { BenchmarkResults } from "../components/BenchmarkResults";
+import { getCurrentNukeRun } from "../lib/cleanup.server";
 
+/**
+ * Landing page: the app's "home". Describes what the two benchmarks are and
+ * what you'll learn from each, then kicks you into either flow.
+ *
+ * We check for a running benchmark / nuke here so the landing page can nudge
+ * users back into the in-progress job instead of silently letting them start
+ * a second one.
+ */
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   await authenticate.admin(request);
 
-  // Check if there's a benchmark currently running
   try {
-    const running = await getRunningBenchmark();
-    return data({ runningBenchmarkId: running?.id ?? null });
+    const [running, activeNuke] = await Promise.all([
+      getRunningBenchmark(),
+      getCurrentNukeRun(),
+    ]);
+    return data({
+      runningBenchmarkId: running?.id ?? null,
+      runningBenchmarkType: running?.type ?? null,
+      nukeStatus: activeNuke?.status ?? null,
+    });
   } catch (error) {
-    console.error("[loader] Failed to check running benchmarks:", error);
-    return data({ runningBenchmarkId: null });
+    console.error("[loader] Failed to check running jobs:", error);
+    return data({
+      runningBenchmarkId: null,
+      runningBenchmarkType: null,
+      nukeStatus: null,
+    });
   }
 };
 
-type Phase = "config" | "running" | "complete" | "failed";
-
-interface PollData {
-  config: { productCount: number; variantsPerProduct: number };
-  status?: string;
-  startedAt: number;
-  sync: {
-    completed: number;
-    total: number;
-    errors: number;
-    done: boolean;
-    startedAt: number;
-    finishedAt?: number;
-    concurrency: number;
-    avgConcurrency?: number;
-    throttles: number;
-  };
-  bulk: {
-    completed: number;
-    total: number;
-    status: string;
-    done: boolean;
-    startedAt: number;
-    finishedAt?: number;
-    error?: string;
-    operations: Array<{
-      index: number;
-      operationId?: string;
-      status: string;
-      completed: number;
-      total: number;
-      startedAt: number;
-      finishedAt?: number;
-      error?: string;
-    }>;
-  };
-  timeline: Array<{
-    timestamp: number;
-    syncCompleted: number;
-    bulkCompleted: number;
-    bulkOps?: number[];
-  }>;
-  done: boolean;
+function BenchmarkCard({
+  tone,
+  badge,
+  heading,
+  description,
+  bullets,
+  ctaHref,
+  ctaLabel,
+}: {
+  tone: "info" | "success";
+  badge: string;
+  heading: string;
+  description: string;
+  bullets: string[];
+  ctaHref: string;
+  ctaLabel: string;
+}) {
+  return (
+    <s-box padding="large-100" background="subdued" border-radius="large-100">
+      <s-stack direction="block" gap="base">
+        <s-stack direction="inline" gap="small-200" align-items="center">
+          <s-badge tone={tone}>{badge}</s-badge>
+          <s-heading>{heading}</s-heading>
+        </s-stack>
+        <s-paragraph>{description}</s-paragraph>
+        <s-stack direction="block" gap="small-100">
+          {bullets.map((b, i) => (
+            <s-text key={i} color="subdued">
+              • {b}
+            </s-text>
+          ))}
+        </s-stack>
+        <div>
+          <s-button variant="primary" href={ctaHref}>
+            {ctaLabel}
+          </s-button>
+        </div>
+      </s-stack>
+    </s-box>
+  );
 }
 
-export default function Index() {
-  const shopify = useAppBridge();
-  const { runningBenchmarkId } = useLoaderData<typeof loader>();
+export default function Landing() {
+  const { runningBenchmarkId, runningBenchmarkType, nukeStatus } =
+    useLoaderData<typeof loader>();
 
-  // Auto-resume if a benchmark is running
-  const [phase, setPhase] = useState<Phase>(runningBenchmarkId ? "running" : "config");
-  const [benchmarkId, setBenchmarkId] = useState<string | null>(runningBenchmarkId);
-  const [isStarting, setIsStarting] = useState(false);
-  const [pollData, setPollData] = useState<PollData | null>(null);
-  const [pollError, setPollError] = useState<string | null>(null);
-  const [isCanceling, setIsCanceling] = useState(false);
-  const [isRefreshing, setIsRefreshing] = useState(false);
-  const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
-
-  const stopPolling = useCallback(() => {
-    if (intervalRef.current) {
-      clearInterval(intervalRef.current);
-      intervalRef.current = null;
-    }
-  }, []);
-
-  const startBenchmark = useCallback(
-    async (productCount: number, variantsPerProduct: number) => {
-      setIsStarting(true);
-      setPollError(null);
-
-      try {
-        const formData = new FormData();
-        formData.append("productCount", String(productCount));
-        formData.append("variantsPerProduct", String(variantsPerProduct));
-
-        const response = await fetch("/api/benchmark/start", {
-          method: "POST",
-          body: formData,
-        });
-
-        const contentType = response.headers.get("content-type") || "";
-        if (!contentType.includes("application/json")) {
-          throw new Error(`Server returned non-JSON response (${response.status}). Try refreshing the page.`);
-        }
-
-        const result = await response.json();
-
-        if (!response.ok || result.error) {
-          throw new Error(result.error || `Failed to start benchmark: ${response.statusText}`);
-        }
-
-        setBenchmarkId(result.benchmarkId);
-        setPhase("running");
-      } catch (error) {
-        setPollError(error instanceof Error ? error.message : "Failed to start benchmark");
-        shopify.toast.show("Failed to start benchmark", { isError: true });
-      } finally {
-        setIsStarting(false);
-      }
-    },
-    [shopify],
-  );
-
-  // Polling effect
-  useEffect(() => {
-    if (phase !== "running" || !benchmarkId) return;
-
-    const poll = async () => {
-      try {
-        const response = await fetch(`/api/benchmark/poll?id=${benchmarkId}`);
-        if (!response.ok) {
-          if (response.status === 404) {
-            setPollError("Benchmark expired or not found. The server may have restarted.");
-            stopPolling();
-            setPhase("config");
-            return;
-          }
-          return;
-        }
-
-        const result: PollData = await response.json();
-        setPollData(result);
-
-        if (result.status === "failed") {
-          stopPolling();
-          setPhase("failed");
-          shopify.toast.show("Benchmark failed", { isError: true });
-          return;
-        }
-
-        if (result.done) {
-          stopPolling();
-          setPhase("complete");
-          shopify.toast.show("Benchmark complete!");
-        }
-      } catch {
-        // Transient network error — keep polling
-      }
-    };
-
-    // Poll immediately, then every second
-    poll();
-    intervalRef.current = setInterval(poll, 1000);
-
-    return stopPolling;
-  }, [phase, benchmarkId, stopPolling, shopify]);
-
-  const handleReset = useCallback(() => {
-    stopPolling();
-    setPhase("config");
-    setBenchmarkId(null);
-    setPollData(null);
-    setPollError(null);
-  }, [stopPolling]);
+  const hasRunning = runningBenchmarkId !== null;
+  const runningLabel = runningBenchmarkType === "queries" ? "query" : "mutation";
+  const nukeActive = nukeStatus !== null;
 
   return (
     <s-page heading="Bulk Operations Benchmark">
-      {pollError && (
-        <s-banner tone="critical" heading="Error" dismissible>
-          {pollError}
+      {hasRunning && (
+        <s-banner tone="info" heading="A benchmark is already running">
+          <s-paragraph>
+            Jump back into the in-progress {runningLabel} benchmark — you can't
+            start another while one is active.
+          </s-paragraph>
+          <div style={{ marginTop: "8px" }}>
+            <s-button
+              variant="primary"
+              href={`/app/run?type=${runningBenchmarkType ?? "mutations"}`}
+            >
+              View progress
+            </s-button>
+          </div>
         </s-banner>
       )}
 
-      {phase === "config" && (
-        <BenchmarkForm onSubmit={startBenchmark} isLoading={isStarting} />
+      {nukeActive && (
+        <s-banner tone="warning" heading="Store-wide delete in progress">
+          <s-paragraph>
+            A delete-all-products job is currently running. Benchmarks are
+            disabled until it finishes — they'd fight over the same rate-limit
+            bucket and produce misleading numbers.
+          </s-paragraph>
+          <div style={{ marginTop: "8px" }}>
+            <s-button variant="tertiary" href="/app/benchmarks">
+              See status
+            </s-button>
+          </div>
+        </s-banner>
       )}
 
-      {phase === "running" && pollData && (
-        <BenchmarkProgress
-          data={pollData}
-          isCanceling={isCanceling}
-          isRefreshing={isRefreshing}
-          onRefresh={async () => {
-            if (!benchmarkId) return;
-            setIsRefreshing(true);
-            try {
-              const formData = new FormData();
-              formData.append("benchmarkId", benchmarkId);
-              const resp = await fetch("/api/benchmark/refresh", { method: "POST", body: formData });
-              const result = await resp.json();
-              if (result.success) {
-                shopify.toast.show(`Refreshed: ${result.nodesReturned} ops found`);
-              } else {
-                shopify.toast.show(result.error || "Refresh failed", { isError: true });
+      <s-section heading="Compare Shopify's two high-volume APIs, head-to-head">
+        <s-paragraph>
+          The Admin GraphQL API gives you two ways to move a lot of data at
+          once: hammer it with <s-text type="strong">parallel requests</s-text>{" "}
+          against the standard rate limit, or hand off the whole job to{" "}
+          <s-text type="strong">Bulk Operations</s-text> and let Shopify chew
+          through it server-side. Both have trade-offs.
+        </s-paragraph>
+        <s-paragraph>
+          This app runs both approaches against your real store, side by side,
+          with live progress and per-request telemetry — so you can see
+          exactly when each wins, how rate limits shape the sync path, and
+          how bulk scales (or doesn't) with payload size.
+        </s-paragraph>
+      </s-section>
+
+      <s-section heading="Pick a benchmark">
+        <div style={{ display: "flex", gap: "16px", flexWrap: "wrap" }}>
+          <div style={{ flex: "1 1 380px", minWidth: "340px" }}>
+            <BenchmarkCard
+              tone="info"
+              badge="Write"
+              heading="Bulk Mutations"
+              description={
+                "Race productCreate against itself: parallel sync calls vs. a bulk mutation " +
+                "from a staged JSONL upload. We generate realistic products — full descriptions, " +
+                "SEO, tags, metafields, and up to 100 variants each — and time how long each path " +
+                "takes to land them in the store."
               }
-            } catch {
-              shopify.toast.show("Refresh failed", { isError: true });
-            } finally {
-              setIsRefreshing(false);
-            }
-          }}
-          onCancel={async () => {
-            if (!benchmarkId) return;
-            setIsCanceling(true);
-            try {
-              const formData = new FormData();
-              formData.append("benchmarkId", benchmarkId);
-              await fetch("/api/benchmark/cancel", { method: "POST", body: formData });
-              stopPolling();
-              handleReset();
-              shopify.toast.show("Benchmark canceled");
-            } catch {
-              shopify.toast.show("Failed to cancel", { isError: true });
-            } finally {
-              setIsCanceling(false);
-            }
-          }}
-        />
-      )}
+              bullets={[
+                "Scales to 500,000+ products with automatic 100 MB file chunking",
+                "Runs up to 5 concurrent bulk ops; queues the rest automatically",
+                "Sync path uses adaptive concurrency against the 1,000-point burst bucket",
+                "Auto-cleanup option: deletes every product created when the run ends",
+              ]}
+              ctaHref="/app/run?type=mutations"
+              ctaLabel="Run Mutation Benchmark"
+            />
+          </div>
+          <div style={{ flex: "1 1 380px", minWidth: "340px" }}>
+            <BenchmarkCard
+              tone="success"
+              badge="Read"
+              heading="Bulk Queries"
+              description={
+                "Export every product in your store with the full field selection — description, " +
+                "SEO, tags, variants, metafields, media. Sync paginates through the products " +
+                "connection; bulk hands Shopify a single query and streams the JSONL. Which " +
+                "finishes first depends on how rich your catalog is."
+              }
+              bullets={[
+                "Paginated query uses the same rich fields as the bulk export",
+                "Rate controller aims at full point budget per second, not request count",
+                "Bulk query streams JSONL to a URL; we measure time to first byte + download",
+                "No data is written back to the store — purely a read workload",
+              ]}
+              ctaHref="/app/run?type=queries"
+              ctaLabel="Run Query Benchmark"
+            />
+          </div>
+        </div>
+      </s-section>
 
-      {phase === "running" && !pollData && (
-        <s-section heading="Starting benchmark...">
-          <s-stack direction="inline" gap="base" align-items="center">
-            <s-spinner size="base" accessibility-label="Starting" />
-            <s-text>Generating product data and initializing...</s-text>
-          </s-stack>
-        </s-section>
-      )}
-
-      {phase === "complete" && pollData && (
-        <BenchmarkResults data={pollData} onReset={handleReset} />
-      )}
-
-      {phase === "failed" && pollData && (
-        <>
-          <s-banner tone="critical" heading="Benchmark failed">
-            {pollData.bulk.error || "The benchmark was interrupted. The server may have restarted during execution."}
-          </s-banner>
-          {(pollData.sync.completed > 0 || pollData.bulk.completed > 0) && (
-            <BenchmarkResults data={pollData} onReset={handleReset} />
-          )}
-          {pollData.sync.completed === 0 && pollData.bulk.completed === 0 && (
-            <div style={{ marginTop: "16px" }}>
-              <s-button variant="primary" onClick={handleReset}>
-                Try Again
-              </s-button>
-            </div>
-          )}
-        </>
-      )}
+      <s-section heading="What you'll see">
+        <s-stack direction="block" gap="base">
+          <s-paragraph>
+            <s-text type="strong">Live progress</s-text> for both paths —
+            objects/sec, points/sec, per-operation breakdown. A segmented
+            progress bar shows how each of the bulk operations is moving, and a
+            timeline chart overlays sync vs. bulk over the run.
+          </s-paragraph>
+          <s-paragraph>
+            <s-text type="strong">Rate-limit telemetry</s-text> — we show the
+            adaptive concurrency, observed query cost, and how much of the
+            refill bucket we're actually using. Useful for tuning your own
+            integrations that hit the same limits.
+          </s-paragraph>
+          <s-paragraph>
+            <s-text type="strong">History</s-text> — every run is persisted, so
+            you can compare how a 25-variant catalog exports differently from
+            a 100-variant catalog, or how sync scales as total product count
+            grows.
+          </s-paragraph>
+          <div style={{ marginTop: "8px" }}>
+            <s-button variant="tertiary" href="/app/benchmarks">
+              View benchmark history
+            </s-button>
+          </div>
+        </s-stack>
+      </s-section>
     </s-page>
   );
 }
