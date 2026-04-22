@@ -14,33 +14,69 @@ import type { BenchmarkState } from "./benchmark.server";
 // Create — save immediately on start with status="running"
 // ---------------------------------------------------------------------------
 
+/**
+ * Thrown by `createRunningBenchmark` when another run is already in
+ * progress. Caller should return 409 Conflict to the user.
+ */
+export class BenchmarkAlreadyRunningError extends Error {
+  constructor(public readonly existing: { id: string; type: string }) {
+    super(
+      `A ${existing.type} benchmark is already running (id: ${existing.id}).`,
+    );
+    this.name = "BenchmarkAlreadyRunningError";
+  }
+}
+
 export async function createRunningBenchmark(state: BenchmarkState) {
-  return prisma.benchmark.create({
-    data: {
-      id: state.id,
-      status: "running",
-      type: state.type,
-      queryPageSize: state.config.queryPageSize ?? 250,
-      productCount: state.config.productCount,
-      variantsPerProduct: state.config.variantsPerProduct,
-      syncCompleted: 0,
-      syncTotal: state.sync.total,
-      syncErrors: 0,
-      syncDuration: 0,
-      syncAvgConcurrency: 0,
-      syncThrottles: 0,
-      bulkCompleted: 0,
-      bulkTotal: state.bulk.total,
-      bulkStatus: "PREPARING",
-      bulkDuration: 0,
-      bulkOperationCount: 0,
-      bulkOperations: "[]",
-      timeline: "[]",
-      winner: "pending",
-      speedup: 0,
-      autoCleanup: state.autoCleanup,
-      productTag: state.productTag,
-    },
+  // Wrap the "is another run already going?" check and the insert in a
+  // single interactive transaction so two concurrent POSTs can't both
+  // sneak through. Without this, two users (or two tabs) hitting Run at
+  // the same moment could each see no-running-row during the check and
+  // each succeed at the insert — leaving us with two concurrent
+  // background runners hammering Shopify at 2x the intended rate, each
+  // thinking it owns the show.
+  //
+  // Prisma's default isolation on SQLite is SERIALIZABLE for interactive
+  // transactions (via BEGIN IMMEDIATE under the hood), so the second
+  // transaction blocks until the first commits and then sees the newly
+  // inserted row. On Postgres we'd want explicit `SERIALIZABLE` isolation
+  // for the same guarantee.
+  return prisma.$transaction(async (tx) => {
+    const existing = await tx.benchmark.findFirst({
+      where: { status: "running" },
+      orderBy: { createdAt: "desc" },
+      select: { id: true, type: true },
+    });
+    if (existing) {
+      throw new BenchmarkAlreadyRunningError(existing);
+    }
+    return tx.benchmark.create({
+      data: {
+        id: state.id,
+        status: "running",
+        type: state.type,
+        queryPageSize: state.config.queryPageSize ?? 250,
+        productCount: state.config.productCount,
+        variantsPerProduct: state.config.variantsPerProduct,
+        syncCompleted: 0,
+        syncTotal: state.sync.total,
+        syncErrors: 0,
+        syncDuration: 0,
+        syncAvgConcurrency: 0,
+        syncThrottles: 0,
+        bulkCompleted: 0,
+        bulkTotal: state.bulk.total,
+        bulkStatus: "PREPARING",
+        bulkDuration: 0,
+        bulkOperationCount: 0,
+        bulkOperations: "[]",
+        timeline: "[]",
+        winner: "pending",
+        speedup: 0,
+        autoCleanup: state.autoCleanup,
+        productTag: state.productTag,
+      },
+    });
   });
 }
 

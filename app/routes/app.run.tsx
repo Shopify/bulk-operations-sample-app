@@ -246,6 +246,26 @@ export default function RunBenchmark() {
         const result = await response.json();
 
         if (!response.ok || result.error) {
+          // 409 Conflict with a runningBenchmarkId means someone else (or
+          // another tab) started a benchmark in between our loader check
+          // and this submit. Don't error out — resume that run instead.
+          if (
+            response.status === 409 &&
+            typeof result.runningBenchmarkId === "string"
+          ) {
+            if (result.runningBenchmarkType && result.runningBenchmarkType !== benchmarkType) {
+              // Wrong type — navigate to the matching runner page so the
+              // loader's redirect lines everything up.
+              window.location.href = `/app/run?type=${result.runningBenchmarkType}`;
+              return;
+            }
+            setBenchmarkId(result.runningBenchmarkId);
+            setPhase("running");
+            shopify.toast.show(
+              "Benchmark was already running — resuming it instead.",
+            );
+            return;
+          }
           throw new Error(result.error || `Failed to start benchmark: ${response.statusText}`);
         }
 

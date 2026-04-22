@@ -21,7 +21,13 @@ import {
   extractProductIdsFromBulkResultUrl,
   type BenchmarkType,
 } from "../lib/benchmark.server";
-import { createRunningBenchmark, completeBenchmark, failBenchmark } from "../lib/benchmark-db.server";
+import {
+  createRunningBenchmark,
+  completeBenchmark,
+  failBenchmark,
+  getRunningBenchmark,
+  BenchmarkAlreadyRunningError,
+} from "../lib/benchmark-db.server";
 import { getCurrentNukeRun, runBenchmarkCleanup } from "../lib/cleanup.server";
 
 function normalizeType(v: FormDataEntryValue | null): BenchmarkType {
@@ -42,7 +48,32 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   // OAuth refresh_token handling built in. This is the only correct
   // surface for long-running server work.
   const { session } = await authenticate.admin(request);
-  const backgroundAdmin = await adminForBackgroundTask(session.shop);
+
+  // Benchmarks are store-wide, not user-scoped. A single shop can only run
+  // one benchmark at a time — even if two Shopifolk happen to visit the
+  // app in parallel, the second one's "Run" click must be rejected.
+  // Check both DB persistence (the authoritative record) and in-memory
+  // state (covers the split second after createRunningBenchmark inserts
+  // the DB row but before the background runner starts).
+  //
+  // This also guards against an over-eager user double-clicking Run
+  // before the UI has transitioned to the progress view — the first
+  // request starts the run, the second finds the row and is rejected.
+  const existingRun = await getRunningBenchmark();
+  if (existingRun) {
+    const kind = existingRun.type === "queries" ? "query" : "mutation";
+    return data(
+      {
+        error:
+          `A ${kind} benchmark is already running on this store. ` +
+          `Wait for it to finish (or cancel it from the running-benchmark ` +
+          `view) before starting a new one.`,
+        runningBenchmarkId: existingRun.id,
+        runningBenchmarkType: existingRun.type,
+      },
+      { status: 409 },
+    );
+  }
 
   // Block benchmark creation while a nuke is running.
   const activeNuke = await getCurrentNukeRun();
@@ -56,6 +87,11 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       { status: 409 },
     );
   }
+
+  // Only build the background admin AFTER passing the guards. Building
+  // it involves a session-storage read + potentially an OAuth refresh,
+  // and we don't want to do that work just to return a 409.
+  const backgroundAdmin = await adminForBackgroundTask(session.shop);
 
   const formData = await request.formData();
   const benchmarkType = normalizeType(formData.get("type"));
@@ -83,7 +119,26 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     // the UI can render progress immediately.
     benchmark.bulk.total = totalProducts;
     benchmark.sync.total = totalProducts;
-    await createRunningBenchmark(benchmark);
+    try {
+      await createRunningBenchmark(benchmark);
+    } catch (err) {
+      // Lost the "I was first" race — another request slipped in between
+      // our guard check and the transactional insert. Point the caller at
+      // the run that did win so the UI can resume it.
+      if (err instanceof BenchmarkAlreadyRunningError) {
+        return data(
+          {
+            error:
+              `A ${err.existing.type === "queries" ? "query" : "mutation"} ` +
+              `benchmark is already running on this store.`,
+            runningBenchmarkId: err.existing.id,
+            runningBenchmarkType: err.existing.type,
+          },
+          { status: 409 },
+        );
+      }
+      throw err;
+    }
 
     const runAll = async () => {
       try {
@@ -175,6 +230,21 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     benchmark.plan = plan;
     await createRunningBenchmark(benchmark);
   } catch (error) {
+    if (error instanceof BenchmarkAlreadyRunningError) {
+      // Lost the "I was first" race — another request slipped in between
+      // our guard check and the transactional insert. Let the UI resume
+      // the winning run instead of showing an error.
+      return data(
+        {
+          error:
+            `A ${error.existing.type === "queries" ? "query" : "mutation"} ` +
+            `benchmark is already running on this store.`,
+          runningBenchmarkId: error.existing.id,
+          runningBenchmarkType: error.existing.type,
+        },
+        { status: 409 },
+      );
+    }
     console.error("[benchmark] Failed to initialize:", error);
     return data(
       { error: error instanceof Error ? error.message : "Failed to initialize benchmark" },

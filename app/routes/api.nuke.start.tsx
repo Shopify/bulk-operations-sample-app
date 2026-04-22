@@ -12,10 +12,12 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   // Authorization only — don't use the request-scoped admin for background
   // work. Use the app's offline session via `adminForBackgroundTask`.
   const { session } = await authenticate.admin(request);
-  const backgroundAdmin = await adminForBackgroundTask(session.shop);
 
-  // A nuke cancels in-flight bulk ops and floods the sync mutation bucket
-  // with deletes — running it next to a benchmark wrecks the benchmark.
+  // Block nuke creation while a benchmark is running. Nukes are
+  // store-wide and can't share the store with any other workload;
+  // `startNuke` also rejects if another nuke is already in progress.
+  // Check before building the admin client so we don't pay for the
+  // session-storage read + OAuth refresh just to return a 409.
   const activeBenchmark = await getRunningBenchmark();
   if (activeBenchmark) {
     return data(
@@ -27,6 +29,8 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       { status: 409 },
     );
   }
+
+  const backgroundAdmin = await adminForBackgroundTask(session.shop);
 
   try {
     const runId = await startNuke(backgroundAdmin);
