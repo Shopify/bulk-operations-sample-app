@@ -106,41 +106,92 @@ function niceCeil(value: number): number {
 }
 
 /**
+ * Round-number horizons the x-axis can land on. The axis snaps *up* to the
+ * next bucket whenever the ideal horizon exceeds the current one, which
+ * keeps the domain stable across polls: tip position shifts by real elapsed
+ * time (visible motion) instead of both tip and axis growing in lockstep
+ * (no motion). Chosen so the tick intervals computed in `computeTimeTicks`
+ * still land on clean minute/hour boundaries.
+ */
+const HORIZON_BUCKETS_SEC = [
+  30, 60, 90, 120, 180, 240, 300, 360, 420, 540, 600,
+  720, 900, 1080, 1200, 1500, 1800, 2100, 2400, 2700, 3000, 3300, 3600,
+  4200, 4800, 5400, 6000, 6600, 7200,
+  9000, 10800, 12600, 14400, 18000, 21600,
+  25200, 28800, 36000, 43200, 57600, 72000, 86400,
+];
+
+function snapHorizonUp(seconds: number): number {
+  if (seconds <= 0) return HORIZON_BUCKETS_SEC[0]!;
+  const found = HORIZON_BUCKETS_SEC.find((c) => c >= seconds);
+  if (found) return found;
+  // Past 24h — just round up to the next whole hour.
+  return Math.ceil(seconds / 3600) * 3600;
+}
+
+/**
  * Pick an x-axis upper bound. Static for completed runs (current tip);
- * projected for live runs so the lines move across the chart.
+ * projected + bucketed for live runs so the tips can visibly march across
+ * the chart between rescales.
  *
- * The projection takes the best (highest) rate of {sync, bulk} and
- * extrapolates to `totalProducts`. Clamped to [1.3× elapsed, 3× elapsed]
- * so we don't end up with an absurdly long horizon when the benchmark
- * just started (rate noisy) or, conversely, a domain that barely leaves
- * the tip any room when we're almost done.
+ * The key insight: to make motion *visible*, the horizon has to stay
+ * stable for a while so the tip's position changes as elapsed grows.
+ * A continuously-sliding horizon (e.g. always 2× elapsed) keeps the tip
+ * pinned at 50% forever, which is exactly what the first implementation
+ * did wrong.
+ *
+ * Strategy: target the *projected ETA* (elapsed / progress-fraction),
+ * snap up to a round bucket, but clamp it within [1.5× elapsed, 4× elapsed].
+ * As elapsed grows, the tip position grows proportionally within the
+ * bucket; we only move to the next bucket when elapsed catches up past
+ * the lower clamp. On a ≈50m-ETA run with elapsed=20m, we'd snap to a
+ * 60m bucket (tip at 33%), and that stays until elapsed reaches ~40m
+ * (tip at 67%), at which point we snap to 90m and the tip resets to
+ * 44%. Net: tips visibly move *within* each bucket.
  */
 function projectedDomainMax(
   maxSeconds: number,
   finalData: Array<Record<string, number>>,
   totalProducts: number,
 ): number {
-  if (maxSeconds <= 0 || finalData.length === 0) return 1;
+  if (maxSeconds <= 0 || finalData.length === 0) return HORIZON_BUCKETS_SEC[0]!;
   const latest = finalData[finalData.length - 1]!;
   const syncNow = (latest["Sync API"] as number) || 0;
   const bulkNow = (latest["Bulk API"] as number) || 0;
   const bestProgress = Math.max(syncNow, bulkNow);
 
-  // Haven't made real progress yet — give ourselves a fixed 30s/30% window
-  // past the current tip so the lines aren't right up against the edge.
+  // Haven't made real progress yet. Use a small fixed headroom so the tip
+  // isn't glued to the right edge in the first few seconds of a run.
   if (bestProgress <= 0 || totalProducts <= 0) {
-    return Math.max(maxSeconds + 30, Math.ceil(maxSeconds * 1.3));
+    return snapHorizonUp(Math.max(maxSeconds * 1.4, maxSeconds + 30));
   }
 
   // Extrapolate: at the current best rate, how long to hit totalProducts?
   const fraction = bestProgress / totalProducts;
-  if (fraction >= 1) return maxSeconds; // already done — no projection needed
-  const projected = Math.ceil(maxSeconds / fraction);
+  if (fraction >= 1) return snapHorizonUp(maxSeconds); // already done
+  const projected = maxSeconds / fraction;
 
-  // Clamp so the chart always has breathing room but never wildly oversized.
-  const minHorizon = Math.ceil(maxSeconds * 1.3);
-  const maxHorizon = Math.max(maxSeconds * 3, maxSeconds + 60);
-  return Math.min(Math.max(projected, minHorizon), maxHorizon);
+  // The tricky part: we're re-rendering on every poll, and the projected
+  // ETA is roughly stable for a steady run. We want the bucket to stay
+  // put between polls so elapsed advances visibly within it, and only
+  // bump up when necessary.
+  //
+  // Lower bound: 1.25× elapsed — keeps the tip under 80% so there's always
+  // a little runway past the data. As elapsed grows into a bucket this is
+  // what forces a bump.
+  // Upper bound: only tightens when projected is wildly unstable (early
+  // on, or right at the end). 5× elapsed is loose enough that a stable
+  // ETA stays inside it — avoiding the per-poll bucket creep that a
+  // tight cap (e.g. 3×) causes when projection > cap.
+  //
+  // The lower bound is what gives us "tip advances visibly": elapsed
+  // grows by (poll_interval) each render; lower bound grows by
+  // 1.25×(poll_interval). As long as projected ≥ 1.25× elapsed (i.e.
+  // we're under 80% done), the bucket holds and the tip marches.
+  const minHorizon = maxSeconds * 1.25;
+  const maxHorizon = maxSeconds * 5;
+  const desired = Math.max(minHorizon, Math.min(projected, maxHorizon));
+  return snapHorizonUp(desired);
 }
 
 export function TimelineChart({
