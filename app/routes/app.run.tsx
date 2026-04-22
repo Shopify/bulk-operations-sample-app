@@ -1,16 +1,18 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import type { LoaderFunctionArgs, HeadersFunction } from "react-router";
-import { useLoaderData } from "react-router";
+import { useLoaderData, redirect } from "react-router";
 import { data } from "react-router";
 import { useAppBridge } from "@shopify/app-bridge-react";
 import { authenticate } from "../shopify.server";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import { getRunningBenchmark } from "../lib/benchmark-db.server";
 import { getCurrentNukeRun } from "../lib/cleanup.server";
+import { readBenchmarkForPoll } from "./api.benchmark.poll";
 import { BenchmarkForm } from "../components/BenchmarkForm";
 import { BenchmarkPreparing } from "../components/BenchmarkPreparing";
 import { BenchmarkProgress } from "../components/BenchmarkProgress";
 import { BenchmarkResults } from "../components/BenchmarkResults";
+import { BenchmarkReplay } from "../components/BenchmarkReplay";
 
 type BenchmarkType = "mutations" | "queries";
 
@@ -31,18 +33,48 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       getRunningBenchmark(),
       getCurrentNukeRun(),
     ]);
+
+    // If a nuke is in flight, the user can't run anything — bounce back to
+    // the landing page so they see the context + the active-job banner.
+    if (activeNuke) {
+      throw redirect("/app");
+    }
+
+    // If a benchmark is already running and its type doesn't match the URL,
+    // redirect to the matching URL so we resume the right run (e.g. you hit
+    // Run Mutation while a query run is active — we should take you to the
+    // query progress view, not show a mutation preparing screen).
+    if (running && running.type !== benchmarkType) {
+      throw redirect(`/app/run?type=${running.type}`);
+    }
+
+    // If a benchmark is in flight, pre-fetch its current poll shape so the
+    // page renders real progress immediately instead of flashing the
+    // "Queued… / Chunk 0 of 0" placeholder while the client waits for the
+    // first /api/benchmark/poll request to return.
+    const initialPollData = running
+      ? await readBenchmarkForPoll(running.id).catch((err) => {
+          console.warn("[loader] Failed to pre-fetch poll data:", err);
+          return null;
+        })
+      : null;
+
     return data({
       benchmarkType,
       runningBenchmarkId: running?.id ?? null,
-      nukeStatus: activeNuke?.status ?? null,
-      nukeProductCount: activeNuke?.productCount ?? 0,
-      nukeDeletedCount: activeNuke?.deletedCount ?? 0,
+      initialPollData,
+      nukeStatus: null,
+      nukeProductCount: 0,
+      nukeDeletedCount: 0,
     });
   } catch (error) {
+    // Re-throw redirects — only catch genuine loader errors.
+    if (error instanceof Response) throw error;
     console.error("[loader] Failed to check running jobs:", error);
     return data({
       benchmarkType,
       runningBenchmarkId: null,
+      initialPollData: null,
       nukeStatus: null,
       nukeProductCount: 0,
       nukeDeletedCount: 0,
@@ -53,7 +85,8 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
 type Phase = "config" | "running" | "complete" | "failed" | "cancelled";
 
 interface PollData {
-  config: { productCount: number; variantsPerProduct: number };
+  type?: "mutations" | "queries";
+  config: { productCount: number; variantsPerProduct: number; queryPageSize?: number };
   status?: string;
   startedAt: number;
   sync: {
@@ -112,6 +145,7 @@ export default function RunBenchmark() {
   const {
     benchmarkType,
     runningBenchmarkId,
+    initialPollData,
     nukeStatus: initialNukeStatus,
     nukeProductCount: initialNukeProductCount,
     nukeDeletedCount: initialNukeDeletedCount,
@@ -121,14 +155,21 @@ export default function RunBenchmark() {
     ? "Bulk Query Benchmark"
     : "Bulk Mutation Benchmark";
 
-  // Auto-resume if a benchmark is running
+  // Auto-resume if a benchmark is running. The loader pre-fetches poll
+  // data for any in-flight run so we skip the one-tick "Queued… / Chunk 0
+  // of 0" placeholder that used to flash before the first client poll.
   const [phase, setPhase] = useState<Phase>(runningBenchmarkId ? "running" : "config");
   const [benchmarkId, setBenchmarkId] = useState<string | null>(runningBenchmarkId);
   const [isStarting, setIsStarting] = useState(false);
-  const [pollData, setPollData] = useState<PollData | null>(null);
+  const [pollData, setPollData] = useState<PollData | null>(
+    (initialPollData as PollData | null) ?? null,
+  );
   const [pollError, setPollError] = useState<string | null>(null);
   const [isCanceling, setIsCanceling] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  // When true, show `<BenchmarkReplay>` instead of `<BenchmarkResults>`
+  // for the completed benchmark. Exiting replay flips this back off.
+  const [replayMode, setReplayMode] = useState(false);
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   // Track the live nuke state. We keep polling while in config phase so the
@@ -276,6 +317,7 @@ export default function RunBenchmark() {
     setBenchmarkId(null);
     setPollData(null);
     setPollError(null);
+    setReplayMode(false);
   }, [stopPolling]);
 
   return (
@@ -399,7 +441,18 @@ export default function RunBenchmark() {
       )}
 
       {phase === "complete" && pollData && (
-        <BenchmarkResults data={pollData} onReset={handleReset} />
+        replayMode ? (
+          <BenchmarkReplay
+            data={pollData as any}
+            onExit={() => setReplayMode(false)}
+          />
+        ) : (
+          <BenchmarkResults
+            data={pollData}
+            onReset={handleReset}
+            onReplay={() => setReplayMode(true)}
+          />
+        )
       )}
 
       {phase === "failed" && pollData && (

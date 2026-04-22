@@ -11,6 +11,10 @@ interface BulkSubOp {
   startedAt: number;
   finishedAt?: number;
   error?: string;
+  /** Shopify-side createdAt timestamp (ISO) — set once the op starts. */
+  shopifyCreatedAt?: string;
+  /** Shopify-side completedAt timestamp (ISO) — set once terminal. */
+  shopifyCompletedAt?: string;
 }
 
 interface BenchmarkData {
@@ -58,10 +62,52 @@ interface BenchmarkProgressProps {
 }
 
 
+// Shopify's terminal statuses plus our own client-side markers for in-prep
+// work. We bucket an op into one of three UI categories from these.
+const TERMINAL_SUCCESS = new Set(["COMPLETED"]);
+const TERMINAL_FAILURE = new Set(["FAILED", "CANCELED", "EXPIRED"]);
+// States where the op is actively moving: already RUNNING, or still being
+// prepared + submitted (our side sets these).
+const ACTIVE_STATUSES = new Set([
+  "RUNNING",
+  "CREATED",
+  "STARTING",
+  "UPLOADING",
+  "UPLOADED",
+  "GENERATING",
+]);
+
+type OpCategory = "active" | "completed" | "failed" | "queued";
+
+function categorizeOp(status: string): OpCategory {
+  if (TERMINAL_SUCCESS.has(status)) return "completed";
+  if (TERMINAL_FAILURE.has(status)) return "failed";
+  if (status === "QUEUED") return "queued";
+  if (ACTIVE_STATUSES.has(status)) return "active";
+  // Anything else (e.g. CANCELING) we treat as active so the user still
+  // sees it in the top section while it finishes unwinding.
+  return "active";
+}
+
 function BulkSegmentedProgress({ data }: { data: BenchmarkData }) {
   const { bulk } = data;
   const elapsed = ((bulk.finishedAt || Date.now()) - bulk.startedAt) / 1000;
   const rate = elapsed > 0 ? bulk.completed / elapsed : 0;
+
+  // Bucket operations by phase so we can render each group compactly.
+  // The "active" bucket gets per-op detail; the rest collapse into summaries.
+  const active: typeof bulk.operations = [];
+  const completed: typeof bulk.operations = [];
+  const failed: typeof bulk.operations = [];
+  const queued: typeof bulk.operations = [];
+  for (const op of bulk.operations) {
+    const bucket = categorizeOp(op.status);
+    if (bucket === "active") active.push(op);
+    else if (bucket === "completed") completed.push(op);
+    else if (bucket === "failed") failed.push(op);
+    else queued.push(op);
+  }
+
   return (
     <div style={{ marginBottom: "16px" }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px" }}>
@@ -78,47 +124,192 @@ function BulkSegmentedProgress({ data }: { data: BenchmarkData }) {
           {bulk.completed}/{bulk.total} products &middot; {rate.toFixed(1)}/sec &middot; {formatElapsed(elapsed)}
         </s-text>
       </div>
-      {/* Segmented progress bar — each op gets a colored segment */}
+
+      {/*
+        Aggregate bar: shows total products created across all ops as one
+        solid bar. With 20+ ops the segmented version was visually noisy
+        and the tiny slivers weren't meaningful anyway — the real per-op
+        story is told by the Active section below.
+      */}
       <div style={{
         height: "8px",
         borderRadius: "4px",
         backgroundColor: "var(--p-color-bg-surface-secondary, #e4e5e7)",
         overflow: "hidden",
-        display: "flex",
       }}>
-        {bulk.operations.map((op) => {
-          const segmentPercent = bulk.total > 0 ? (op.completed / bulk.total) * 100 : 0;
-          return (
-            <div
-              key={op.index}
-              style={{
-                height: "100%",
-                width: `${segmentPercent}%`,
-                backgroundColor: BULK_OP_COLORS[op.index % BULK_OP_COLORS.length],
-                transition: "width 0.3s ease",
-              }}
-            />
-          );
-        })}
+        <div
+          style={{
+            height: "100%",
+            width: `${bulk.total > 0 ? Math.min(100, (bulk.completed / bulk.total) * 100) : 0}%`,
+            backgroundColor: "#4CAF50",
+            transition: "width 0.3s ease",
+          }}
+        />
       </div>
-      {/* Per-op legend */}
-      <div style={{ marginTop: "8px", display: "flex", gap: "12px", flexWrap: "wrap" }}>
-        {bulk.operations.map((op) => {
-          const color = BULK_OP_COLORS[op.index % BULK_OP_COLORS.length];
-          return (
-            <div key={op.index} style={{ display: "flex", alignItems: "center", gap: "4px" }}>
-              <div style={{
-                width: "10px",
-                height: "10px",
-                borderRadius: "2px",
-                backgroundColor: color,
-                flexShrink: 0,
-              }} />
-              <s-text>#{op.index + 1}: {op.completed}/{op.total}</s-text>
-            </div>
-          );
-        })}
-      </div>
+
+      {/* Active ops — full detail with per-op progress strip. Capped at
+          MAX_BULK_OPS (5) so this section never gets unwieldy. */}
+      {active.length > 0 && (
+        <div style={{ marginTop: "12px" }}>
+          <div style={{ marginBottom: "6px" }}>
+            <s-text type="strong" color="subdued">
+              Active ({active.length})
+            </s-text>
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))", gap: "8px" }}>
+            {active.map((op) => {
+              const color = BULK_OP_COLORS[op.index % BULK_OP_COLORS.length];
+              const pct = op.total > 0 ? Math.min(100, (op.completed / op.total) * 100) : 0;
+              return (
+                <div
+                  key={op.index}
+                  style={{
+                    padding: "8px 10px",
+                    background: "rgba(0, 0, 0, 0.03)",
+                    borderRadius: 6,
+                    borderLeft: `3px solid ${color}`,
+                  }}
+                >
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
+                    <s-text type="strong">#{op.index + 1}</s-text>
+                    <s-text color="subdued">
+                      {op.completed.toLocaleString()} / {op.total.toLocaleString()}
+                    </s-text>
+                  </div>
+                  <div style={{
+                    height: 4,
+                    borderRadius: 2,
+                    backgroundColor: "rgba(0, 0, 0, 0.08)",
+                    overflow: "hidden",
+                  }}>
+                    <div style={{
+                      height: "100%",
+                      width: `${pct}%`,
+                      backgroundColor: color,
+                      transition: "width 0.3s ease",
+                    }} />
+                  </div>
+                  <s-text color="subdued">{op.status.toLowerCase()}</s-text>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Queued section — only a count is useful here (they haven't run yet
+          so there's no ID to show and no work to credit). */}
+      {queued.length > 0 && (
+        <div style={{ marginTop: "12px" }}>
+          <s-stack direction="inline" gap="small-200" align-items="center">
+            <s-badge tone="neutral">Queued ({queued.length})</s-badge>
+            <s-text color="subdued">
+              {queued.length} chunk{queued.length === 1 ? "" : "s"} waiting to start
+            </s-text>
+          </s-stack>
+        </div>
+      )}
+
+      {/* Done section — one compact row per finished op showing the op #,
+          its Shopify operation id, how many products it wrote, and its
+          duration. Enough detail to trace back to a specific bulk op on
+          the Shopify side without flooding the viewport. */}
+      {completed.length > 0 && (
+        <div style={{ marginTop: "12px" }}>
+          <div style={{ marginBottom: "6px" }}>
+            <s-text type="strong" color="subdued">
+              Done ({completed.length}) ·{" "}
+              {completed.reduce((sum, op) => sum + op.completed, 0).toLocaleString()} products total
+            </s-text>
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))", gap: "6px" }}>
+            {completed.map((op) => {
+              const color = BULK_OP_COLORS[op.index % BULK_OP_COLORS.length];
+              const shortId = op.operationId
+                ? op.operationId.replace("gid://shopify/BulkOperation/", "#")
+                : `#${op.index + 1}`;
+              const durationMs =
+                op.shopifyCreatedAt && op.shopifyCompletedAt
+                  ? new Date(op.shopifyCompletedAt).getTime() -
+                    new Date(op.shopifyCreatedAt).getTime()
+                  : op.finishedAt && op.startedAt
+                    ? op.finishedAt - op.startedAt
+                    : 0;
+              return (
+                <div
+                  key={op.index}
+                  style={{
+                    padding: "6px 10px",
+                    background: "rgba(76, 175, 80, 0.08)",
+                    borderRadius: 6,
+                    borderLeft: `3px solid ${color}`,
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: "8px",
+                  }}
+                >
+                  <div style={{ minWidth: 0, display: "flex", flexDirection: "column" }}>
+                    <s-text type="strong">#{op.index + 1}</s-text>
+                    <s-text color="subdued">{shortId}</s-text>
+                  </div>
+                  <div style={{ textAlign: "right" }}>
+                    <s-text>{op.completed.toLocaleString()}</s-text>
+                    {durationMs > 0 && (
+                      <>
+                        {" "}
+                        <s-text color="subdued">· {formatElapsed(durationMs / 1000)}</s-text>
+                      </>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Failed section — similar layout to Done but tinted red, with the
+          error string if we have one so the user can see what went wrong. */}
+      {failed.length > 0 && (
+        <div style={{ marginTop: "12px" }}>
+          <div style={{ marginBottom: "6px" }}>
+            <s-text type="strong" color="subdued">
+              Failed ({failed.length})
+            </s-text>
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))", gap: "6px" }}>
+            {failed.map((op) => {
+              const shortId = op.operationId
+                ? op.operationId.replace("gid://shopify/BulkOperation/", "#")
+                : `#${op.index + 1}`;
+              return (
+                <div
+                  key={op.index}
+                  style={{
+                    padding: "6px 10px",
+                    background: "rgba(237, 37, 78, 0.08)",
+                    borderRadius: 6,
+                    borderLeft: "3px solid rgb(237, 37, 78)",
+                  }}
+                >
+                  <s-stack direction="inline" gap="small-200" align-items="center">
+                    <s-text type="strong">#{op.index + 1}</s-text>
+                    <s-text color="subdued">{shortId}</s-text>
+                    <div style={{ flex: 1 }} />
+                    <s-text color="subdued">
+                      {op.completed.toLocaleString()} / {op.total.toLocaleString()}
+                    </s-text>
+                  </s-stack>
+                  {op.error && (
+                    <s-text color="subdued">{op.error}</s-text>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -166,6 +357,7 @@ export function BenchmarkProgress({ data, onCancel, isCanceling, onRefresh, isRe
             throttles={data.sync.throttles}
             pointsConsumed={data.sync.pointsConsumed}
             restoreRate={data.sync.restoreRate}
+            avgCost={data.sync.avgCost}
             unitLabel={unitLabel}
           />
           {data.bulk.operations.length > 1 ? (
@@ -221,10 +413,11 @@ export function BenchmarkProgress({ data, onCancel, isCanceling, onRefresh, isRe
         </div>
       </s-section>
 
-      <s-section heading="Products Created Over Time">
+      <s-section heading={`Products ${isQuery ? "Exported" : "Imported"} Over Time`}>
         <TimelineChart
           data={data.timeline}
           totalProducts={data.config.productCount}
+          yAxisLabel={`Products ${isQuery ? "Exported" : "Imported"}`}
         />
       </s-section>
     </>

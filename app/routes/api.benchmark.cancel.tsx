@@ -18,6 +18,12 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   // Cancel in-memory state
   const benchmark = getBenchmark(benchmarkId);
   if (benchmark) {
+    // Flip the cancelled flag first — sync workers, bulk poll loops, and
+    // queue-fillers all poll this and bail at the next safe point. Flipping
+    // it before the awaits below means in-flight loops start winding down
+    // while we're still talking to Shopify.
+    benchmark.cancelled = true;
+
     // Cancel any running bulk operations on Shopify
     for (const op of benchmark.bulk.operations) {
       if (op.operationId && !["COMPLETED", "FAILED", "CANCELED", "EXPIRED"].includes(op.status)) {

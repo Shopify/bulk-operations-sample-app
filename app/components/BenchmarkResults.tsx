@@ -1,7 +1,14 @@
 import { TimelineChart } from "./TimelineChart";
 
 interface BenchmarkResultsData {
-  config: { productCount: number; variantsPerProduct: number };
+  /**
+   * Kind of benchmark. Drives copy throughout the results view so a query
+   * run reads as "exported" and a mutation run as "imported". Optional for
+   * back-compat with older DB rows that predate the type column — those
+   * default to "mutations".
+   */
+  type?: "mutations" | "queries";
+  config: { productCount: number; variantsPerProduct: number; queryPageSize?: number };
   startedAt: number;
   sync: {
     completed: number;
@@ -13,6 +20,11 @@ interface BenchmarkResultsData {
     concurrency: number;
     avgConcurrency: number;
     throttles: number;
+    /** Optional rate-limit telemetry — present on live data, may be absent
+     *  on older DB rows that predate these fields. */
+    pointsConsumed?: number;
+    avgCost?: number;
+    restoreRate?: number;
   };
   bulk: {
     completed: number;
@@ -46,6 +58,9 @@ interface BenchmarkResultsData {
 interface BenchmarkResultsProps {
   data: BenchmarkResultsData;
   onReset?: () => void;
+  /** Fires when the user clicks "Replay". Parent is responsible for
+   *  swapping in `<BenchmarkReplay>` in place of `<BenchmarkResults>`. */
+  onReplay?: () => void;
 }
 
 export function formatDuration(ms: number): string {
@@ -58,7 +73,7 @@ export function formatDuration(ms: number): string {
 
 export { type BenchmarkResultsData };
 
-export function BenchmarkResults({ data, onReset }: BenchmarkResultsProps) {
+export function BenchmarkResults({ data, onReset, onReplay }: BenchmarkResultsProps) {
   const syncDuration = (data.sync.finishedAt || Date.now()) - data.sync.startedAt;
   const bulkDuration = (data.bulk.finishedAt || Date.now()) - data.bulk.startedAt;
   const syncRate = syncDuration > 0 ? (data.sync.completed / (syncDuration / 1000)) : 0;
@@ -68,6 +83,19 @@ export function BenchmarkResults({ data, onReset }: BenchmarkResultsProps) {
     ? syncDuration / bulkDuration
     : 0;
 
+  // A benchmark is only a fair comparison if both paths processed
+  // materially the same amount of work. If sync paginated 170k products
+  // while bulk exported 382k (because sync aborted mid-paginate), declaring
+  // a 1.6x winner is misleading. We cap the tolerance at 5%.
+  const maxCount = Math.max(data.sync.completed, data.bulk.completed);
+  const minCount = Math.min(data.sync.completed, data.bulk.completed);
+  const mismatchRatio = maxCount > 0 ? (maxCount - minCount) / maxCount : 0;
+  const MISMATCH_TOLERANCE = 0.05;
+  const hasMismatch = maxCount > 0 && mismatchRatio > MISMATCH_TOLERANCE;
+  const bothRanSomeWork = data.sync.completed > 0 && data.bulk.completed > 0;
+  // Only declare a winner when both paths actually processed comparable work.
+  const comparisonValid = bothRanSomeWork && !hasMismatch && !data.bulk.error;
+
   const bulkWon = bulkDuration < syncDuration;
   const winner = bulkWon ? "Bulk Operations" : "Sync API";
   const speedupDisplay = speedup > 1
@@ -76,23 +104,79 @@ export function BenchmarkResults({ data, onReset }: BenchmarkResultsProps) {
       ? `${(1 / speedup).toFixed(1)}x`
       : "N/A";
 
+  const isQuery = data.type === "queries";
+  // Drives every "products created / imported / exported" label in this
+  // view. Queries export data (read), mutations import data (write).
+  const verbPast = isQuery ? "exported" : "imported";
+  const verbPastTitle = isQuery ? "Exported" : "Imported";
+  const objectVerbed = isQuery ? "Products exported" : "Products imported";
+  const perSecondLabel = "Products / Second";
+
+  // One-line context shown inside the banner so the user always knows
+  // whether they're looking at a read (query export) or write (mutation
+  // import) run, without needing a separate floating badge above it.
+  const kindContext = isQuery
+    ? "Query benchmark — exported every product using both APIs"
+    : "Mutation benchmark — created products using both APIs";
+
   return (
     <>
-      {data.bulk.error ? (
+      {data.bulk.error && !hasMismatch ? (
         <s-banner tone="warning" heading="Benchmark completed with errors">
-          The Bulk Operations encountered an error: {data.bulk.error}.
-          The Sync API results are still valid.
+          <s-paragraph>
+            <s-text color="subdued">{kindContext}.</s-text>
+          </s-paragraph>
+          <s-paragraph>
+            The Bulk Operations encountered an error: {data.bulk.error}. The
+            Sync API results are still valid.
+          </s-paragraph>
+        </s-banner>
+      ) : hasMismatch ? (
+        // Counts diverged too much for a fair comparison — usually means one
+        // of the paths aborted before processing the whole workload. We
+        // show the numbers below for reference but refuse to call a winner.
+        <s-banner tone="warning" heading="Incomplete comparison — no winner declared">
+          <s-paragraph>
+            <s-text color="subdued">{kindContext}.</s-text>
+          </s-paragraph>
+          <s-paragraph>
+            Sync {verbPast}{" "}
+            <s-text type="strong">{data.sync.completed.toLocaleString()}</s-text> products
+            but Bulk Operations {verbPast}{" "}
+            <s-text type="strong">{data.bulk.completed.toLocaleString()}</s-text>{" "}
+            (a {(mismatchRatio * 100).toFixed(0)}% gap). One of the paths
+            finished early, so the timings aren't apples-to-apples.
+            {data.bulk.error && <> The error was: {data.bulk.error}</>}
+          </s-paragraph>
+          <s-paragraph>
+            Re-run the benchmark to get a clean comparison.
+          </s-paragraph>
+        </s-banner>
+      ) : !comparisonValid ? (
+        <s-banner tone="info" heading="Partial results">
+          <s-paragraph>
+            <s-text color="subdued">{kindContext}.</s-text>
+          </s-paragraph>
+          <s-paragraph>
+            One or both paths didn't process any work, so there's nothing to
+            compare yet.
+          </s-paragraph>
         </s-banner>
       ) : (
         <s-banner
           tone={bulkWon ? "success" : "info"}
           heading={`${winner} wins! ${speedupDisplay} faster`}
         >
-          {bulkWon
-            ? `Bulk Operations completed ${data.config.productCount} products in ${formatDuration(bulkDuration)} ` +
-              `vs ${formatDuration(syncDuration)} for Sync API. ` +
-              `That's ${speedup.toFixed(1)}x faster — and this gap grows significantly with larger product counts.`
-            : `Sync API was faster for this batch size. Try a larger product count to see Bulk Operations shine.`}
+          <s-paragraph>
+            <s-text color="subdued">{kindContext}.</s-text>
+          </s-paragraph>
+          <s-paragraph>
+            {bulkWon
+              ? `Bulk Operations ${verbPast} ${data.bulk.completed.toLocaleString()} products in ${formatDuration(bulkDuration)} ` +
+                `vs ${formatDuration(syncDuration)} for Sync API. ` +
+                `That's ${speedup.toFixed(1)}x faster — and this gap grows significantly with larger product counts.`
+              : `Sync API was faster for this batch size. Try a larger ${isQuery ? "catalog" : "product count"} to see Bulk Operations shine.`}
+          </s-paragraph>
         </s-banner>
       )}
 
@@ -105,9 +189,9 @@ export function BenchmarkResults({ data, onReset }: BenchmarkResultsProps) {
           </s-table-header-row>
           <s-table-body>
             <s-table-row>
-              <s-table-cell>Products Created</s-table-cell>
-              <s-table-cell>{data.sync.completed}</s-table-cell>
-              <s-table-cell>{data.bulk.completed}</s-table-cell>
+              <s-table-cell>{objectVerbed}</s-table-cell>
+              <s-table-cell>{data.sync.completed.toLocaleString()}</s-table-cell>
+              <s-table-cell>{data.bulk.completed.toLocaleString()}</s-table-cell>
             </s-table-row>
             <s-table-row>
               <s-table-cell>Total Time</s-table-cell>
@@ -115,7 +199,7 @@ export function BenchmarkResults({ data, onReset }: BenchmarkResultsProps) {
               <s-table-cell>{formatDuration(bulkDuration)}</s-table-cell>
             </s-table-row>
             <s-table-row>
-              <s-table-cell>Products / Second</s-table-cell>
+              <s-table-cell>{perSecondLabel}</s-table-cell>
               <s-table-cell>{syncRate.toFixed(2)}</s-table-cell>
               <s-table-cell>{bulkRate.toFixed(2)}</s-table-cell>
             </s-table-row>
@@ -184,18 +268,32 @@ export function BenchmarkResults({ data, onReset }: BenchmarkResultsProps) {
         </s-section>
       )}
 
-      <s-section heading="Products Created Over Time">
+      <s-section heading={`Products ${verbPastTitle} Over Time`}>
         <TimelineChart
           data={data.timeline}
           totalProducts={data.config.productCount}
+          yAxisLabel={`Products ${verbPastTitle}`}
         />
       </s-section>
 
-      {onReset && (
+      {(onReplay || onReset) && (
         <div style={{ marginTop: "16px" }}>
-          <s-button variant="primary" onClick={onReset}>
-            Run Another Benchmark
-          </s-button>
+          <s-stack direction="inline" gap="base">
+            {onReplay && data.timeline.length > 1 && (
+              <s-button
+                variant="secondary"
+                onClick={onReplay}
+                icon="play-circle"
+              >
+                Replay benchmark (~10s)
+              </s-button>
+            )}
+            {onReset && (
+              <s-button variant="primary" onClick={onReset}>
+                Run Another Benchmark
+              </s-button>
+            )}
+          </s-stack>
         </div>
       )}
     </>

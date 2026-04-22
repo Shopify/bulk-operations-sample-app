@@ -3,7 +3,7 @@ import type { LoaderFunctionArgs, ActionFunctionArgs, HeadersFunction } from "re
 import { useLoaderData, Form, useNavigation, useRevalidator } from "react-router";
 import { data } from "react-router";
 import { boundary } from "@shopify/shopify-app-react-router/server";
-import { authenticate } from "../shopify.server";
+import { authenticate, resilientAdminForShop } from "../shopify.server";
 import { listBenchmarks, deleteBenchmark, failBenchmark, getBenchmarkById } from "../lib/benchmark-db.server";
 import { getBenchmark } from "../lib/benchmark.server";
 import { runBenchmarkCleanup, getCurrentNukeRun, listNukeRuns } from "../lib/cleanup.server";
@@ -21,7 +21,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
 };
 
 export const action = async ({ request }: ActionFunctionArgs) => {
-  const { admin } = await authenticate.admin(request);
+  const { admin, session } = await authenticate.admin(request);
   const formData = await request.formData();
   const action = formData.get("_action");
 
@@ -153,8 +153,11 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       );
     }
     // Fire-and-forget — cleanup runs as a background bulk operation,
-    // status is persisted to the Benchmark row.
-    runBenchmarkCleanup(admin, benchmarkId).catch((err) => {
+    // status is persisted to the Benchmark row. Wrap the admin in a
+    // resilient client so it survives an offline-token rotation during
+    // long cleanup runs.
+    const resilientAdmin = resilientAdminForShop(session.shop, admin);
+    runBenchmarkCleanup(resilientAdmin, benchmarkId).catch((err) => {
       console.error(`[app.benchmarks] cleanup ${benchmarkId}:`, err);
     });
   } else if (action === "cancel") {

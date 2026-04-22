@@ -4,27 +4,23 @@ import { authenticate } from "../shopify.server";
 import { getBenchmark } from "../lib/benchmark.server";
 import { getBenchmarkById, failBenchmark } from "../lib/benchmark-db.server";
 
-export const loader = async ({ request }: LoaderFunctionArgs) => {
-  await authenticate.admin(request);
-
-  const url = new URL(request.url);
-  const id = url.searchParams.get("id");
-
-  if (!id) {
-    throw data({ error: "Missing benchmark id" }, { status: 400 });
-  }
-
-  // Try in-memory state first (benchmark is actively running)
+/**
+ * Shape a benchmark for the UI. Prefers in-memory state (live run), falls
+ * back to the DB row for completed/failed/interrupted runs. Returns null
+ * when the id isn't known at all.
+ *
+ * Exported so the `/app/run` loader can eagerly seed `pollData` instead of
+ * waiting for the client-side poll to arrive — eliminates the first-render
+ * flicker where a resumed run briefly shows a "Queued… / Chunk 0 of 0"
+ * placeholder before real data lands.
+ */
+export async function readBenchmarkForPoll(id: string) {
   const benchmark = getBenchmark(id);
 
   if (benchmark) {
     const done = benchmark.sync.done && benchmark.bulk.done;
-
-    // Strip the `plan` field from the bulk payload — it's server-side only
-    // and cheap to re-derive if ever needed. Keeps the poll response lean.
     const { preparation, queuedChunks, ...bulkCore } = benchmark.bulk;
-
-    return data({
+    return {
       id: benchmark.id,
       type: benchmark.type,
       status: done ? "completed" : "running",
@@ -34,20 +30,20 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       bulk: { ...bulkCore, preparation, queuedChunks },
       timeline: benchmark.timeline,
       done,
-    });
+    };
   }
 
-  // In-memory state gone — check DB
   const dbBenchmark = await getBenchmarkById(id);
+  if (!dbBenchmark) return null;
 
-  if (!dbBenchmark) {
-    throw data({ error: "Benchmark not found" }, { status: 404 });
-  }
-
-  // If DB says it's still "running" but in-memory state is gone → server restarted
+  // If DB says it's still "running" but in-memory state is gone → server
+  // restarted during the run. Mark as failed and return that shape.
   if (dbBenchmark.status === "running") {
-    await failBenchmark(id, "Benchmark interrupted — server restarted during execution");
-    return data({
+    await failBenchmark(
+      id,
+      "Benchmark interrupted — server restarted during execution",
+    );
+    return {
       id: dbBenchmark.id,
       type: dbBenchmark.type,
       status: "failed",
@@ -80,11 +76,11 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       },
       timeline: JSON.parse(dbBenchmark.timeline || "[]"),
       done: true,
-    });
+    };
   }
 
-  // Completed or already failed — return DB data
-  return data({
+  // Completed or already failed — return DB data.
+  return {
     id: dbBenchmark.id,
     type: dbBenchmark.type,
     status: dbBenchmark.status,
@@ -117,5 +113,22 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     },
     timeline: JSON.parse(dbBenchmark.timeline || "[]"),
     done: true,
-  });
+  };
+}
+
+export const loader = async ({ request }: LoaderFunctionArgs) => {
+  await authenticate.admin(request);
+
+  const url = new URL(request.url);
+  const id = url.searchParams.get("id");
+
+  if (!id) {
+    throw data({ error: "Missing benchmark id" }, { status: 400 });
+  }
+
+  const result = await readBenchmarkForPoll(id);
+  if (!result) {
+    throw data({ error: "Benchmark not found" }, { status: 404 });
+  }
+  return data(result);
 };

@@ -16,7 +16,11 @@ database.sqlite
 .env
 .env.*
 
-
+# Agent tooling (local only)
+.agents/
+.claude/
+.pi/
+skills-lock.json
 
 
 

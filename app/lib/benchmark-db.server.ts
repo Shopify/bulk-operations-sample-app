@@ -81,15 +81,27 @@ export async function completeBenchmark(state: BenchmarkState) {
       : 0;
   const bulkDuration = computeBulkDuration(state);
 
+  // Only declare a winner when both paths processed comparable work. If
+  // one of them aborted mid-way (e.g. sync pagination gave up after 4
+  // retries), the timings aren't apples-to-apples and we shouldn't
+  // crown a winner based on an incomplete run.
+  const maxCount = Math.max(state.sync.completed, state.bulk.completed);
+  const minCount = Math.min(state.sync.completed, state.bulk.completed);
+  const mismatchRatio = maxCount > 0 ? (maxCount - minCount) / maxCount : 0;
+  const MISMATCH_TOLERANCE = 0.05;
+  const countsComparable =
+    maxCount > 0 && mismatchRatio <= MISMATCH_TOLERANCE &&
+    state.sync.completed > 0 && state.bulk.completed > 0;
+
   const winner =
-    syncDuration > 0 && bulkDuration > 0
+    countsComparable && syncDuration > 0 && bulkDuration > 0
       ? syncDuration <= bulkDuration
         ? "sync"
         : "bulk"
       : "unknown";
 
   const speedup =
-    syncDuration > 0 && bulkDuration > 0
+    countsComparable && syncDuration > 0 && bulkDuration > 0
       ? winner === "bulk"
         ? syncDuration / bulkDuration
         : bulkDuration / syncDuration

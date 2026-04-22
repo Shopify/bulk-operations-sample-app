@@ -19,6 +19,12 @@ interface ProgressBarProps {
   /** Observed restore rate in pts/sec (sync only) — what the bucket refills at */
   restoreRate?: number;
   /**
+   * Observed average cost per request in points (sync only). Surfaced in
+   * the UI so users can see *why* their rate might feel lower than
+   * expected — a rich `productCreate` costs more than a plain one.
+   */
+  avgCost?: number;
+  /**
    * Label for each object — defaults to "products". Query benchmarks show
    * "objects" since a paginated query returns products but bulk emits the
    * nested objects too.
@@ -40,6 +46,7 @@ export function ProgressBar({
   throttles,
   pointsConsumed,
   restoreRate,
+  avgCost,
   unitLabel = "products",
 }: ProgressBarProps) {
   const percent = total > 0 ? Math.min(100, (completed / total) * 100) : 0;
@@ -82,7 +89,10 @@ export function ProgressBar({
           {ptsPerSec !== null && (
             <>
               {" "}&middot; {Math.round(ptsPerSec).toLocaleString()} pts/sec
-              {budgetPercent !== null && ` (${budgetPercent}% of cap)`}
+              {budgetPercent !== null && ` (${budgetPercent}% of cap`}
+              {avgCost !== undefined && avgCost > 0 &&
+                `, ≈${avgCost.toFixed(1)} pts/req`}
+              {budgetPercent !== null && `)`}
             </>
           )}
           {" "}&middot; {formatElapsed(elapsed)}

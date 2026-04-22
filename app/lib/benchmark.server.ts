@@ -94,6 +94,13 @@ export interface BenchmarkState {
   productTag: string;
   /** If true, auto-trigger cleanup once the benchmark completes. */
   autoCleanup: boolean;
+  /**
+   * Set by the cancel endpoint. Background workers (sync runner, bulk poll
+   * loop, queue-filler) check this at every safe pause point and exit
+   * immediately when true. Separate from `sync.done`/`bulk.done` (which mean
+   * "this path finished its work") so we can tell the two states apart.
+   */
+  cancelled?: boolean;
   config: { productCount: number; variantsPerProduct: number; queryPageSize?: number };
   startedAt: number;
   saved?: boolean;
@@ -169,6 +176,16 @@ function getStore(): Map<string, BenchmarkState> {
 
 export function getBenchmark(id: string): BenchmarkState | undefined {
   return getStore().get(id);
+}
+
+/**
+ * True if the benchmark was cancelled by the user (or doesn't exist at
+ * all). Background workers should call this at every safe pause point and
+ * `return` immediately when it's true so cancellation is close to instant.
+ */
+export function isBenchmarkCancelled(id: string): boolean {
+  const state = getStore().get(id);
+  return !state || state.cancelled === true;
 }
 
 export function createBenchmark(
@@ -451,14 +468,20 @@ export async function runSyncBenchmark(
 
   const operations: Array<() => Promise<void>> = Array.from({ length: total }, (_, i) => {
     return async () => {
+      // Bail immediately if the user canceled while we were queued.
+      if (isBenchmarkCancelled(benchmarkId)) return;
       const product = productAt(i);
       let attempt = 0;
 
       while (true) {
         const currentState = getBenchmark(benchmarkId);
         if (!currentState) return;
+        if (currentState.cancelled) return;
 
         await controller.waitForBudget(controller.getAvgCost());
+        // Re-check after the budget wait — cancellation could have landed
+        // while we were sleeping on token refill.
+        if (isBenchmarkCancelled(benchmarkId)) return;
 
         const requestStart = Date.now();
         try {
@@ -499,6 +522,7 @@ export async function runSyncBenchmark(
               const backoff = Math.min(2000 * Math.pow(1.5, attempt - 1), 15000);
               console.log(`[sync] Throttled (attempt ${attempt}), backoff ${(backoff / 1000).toFixed(1)}s`);
               await sleep(backoff);
+              if (isBenchmarkCancelled(benchmarkId)) return;
               continue;
             }
             // Non-throttle user error — retry up to 3 times (could be transient)
@@ -506,6 +530,7 @@ export async function runSyncBenchmark(
             if (attempt <= 3) {
               console.log(`[sync] User error (attempt ${attempt}/3): ${userErrors[0]?.message}`);
               await sleep(1000 * attempt);
+              if (isBenchmarkCancelled(benchmarkId)) return;
               continue;
             }
             console.log(`[sync] Giving up after ${attempt} attempts: ${userErrors[0]?.message}`);
@@ -535,6 +560,7 @@ export async function runSyncBenchmark(
             attempt++;
             const backoff = Math.min(2000 * Math.pow(1.5, attempt - 1), 15000);
             await sleep(backoff);
+            if (isBenchmarkCancelled(benchmarkId)) return;
             continue;
           }
 
@@ -543,6 +569,7 @@ export async function runSyncBenchmark(
           if (attempt <= 3) {
             console.log(`[sync] Exception (attempt ${attempt}/3): ${error.message}`);
             await sleep(1000 * attempt);
+            if (isBenchmarkCancelled(benchmarkId)) return;
             continue;
           }
 
@@ -567,6 +594,15 @@ export async function runSyncBenchmark(
   let concurrencySum = 0;
 
   while (opIndex < operations.length || executing.size > 0) {
+    // Cancellation short-circuit: stop dispatching new workers. Already
+    // in-flight workers will wind down on their own checks above.
+    if (isBenchmarkCancelled(benchmarkId)) {
+      console.log(`[sync] Cancelled — ${executing.size} workers still winding down`);
+      // Wait for any in-flight workers to exit (they'll see cancelled too
+      // and return quickly), then break.
+      if (executing.size > 0) await Promise.all(executing);
+      break;
+    }
     // Recalculate concurrency purely from the math:
     // concurrency = steadyRate * avgLatency / 1000
     // waitForBudget handles the actual rate limiting — concurrency just
@@ -833,6 +869,10 @@ export async function prepareBulkBenchmark(
 
     const preparedChunks: Array<{ chunkIndex: number; stagedPath: string; bytes: number }> = [];
     for (let i = 0; i < firstWaveCount; i++) {
+      if (isBenchmarkCancelled(benchmarkId)) {
+        console.log("[bulk] Cancelled during preparation");
+        return false;
+      }
       const subOp = state.bulk.operations[i]!;
       state.bulk.preparation.stage = "generating";
       state.bulk.preparation.message =
@@ -971,6 +1011,7 @@ async function startNextQueuedChunk(
 ): Promise<boolean> {
   const state = getBenchmark(benchmarkId);
   if (!state) return false;
+  if (state.cancelled) return false;
   const plan = state.plan;
   if (!plan) return false;
   // Find the next chunk index that has no operation yet and isn't FAILED.
@@ -1042,6 +1083,10 @@ export async function pollBulkBenchmarks(
 
     const currentState = getBenchmark(benchmarkId);
     if (!currentState) return;
+    if (currentState.cancelled) {
+      console.log("[bulk poll] Cancelled — exiting");
+      return;
+    }
 
     // Timeout safety — don't poll forever
     if (Date.now() - pollStartedAt > MAX_POLL_TIME_MS) {
@@ -1248,6 +1293,7 @@ export async function runSyncQueryBenchmark(
   const controller = new RateController();
   let cursor: string | null = null;
   let hasNext = true;
+  let aborted: string | null = null;
   const startedAt = Date.now();
 
   console.log(`[sync-query] Starting pagination with pageSize=${pageSize}`);
@@ -1255,12 +1301,20 @@ export async function runSyncQueryBenchmark(
   while (hasNext) {
     const currentState = getBenchmark(benchmarkId);
     if (!currentState) return;
+    if (currentState.cancelled) {
+      console.log("[sync-query] Cancelled — exiting pagination");
+      return;
+    }
 
     // Estimate cost for budgeting before the request. Each page costs
     // roughly `avgCost` points; if we have no data yet, guess high to be
     // safe against large bursts.
     const estCost = controller.getAvgCost() || 50;
     await controller.waitForBudget(estCost);
+    if (isBenchmarkCancelled(benchmarkId)) {
+      console.log("[sync-query] Cancelled during budget wait");
+      return;
+    }
 
     let attempt = 0;
     while (attempt < 4) {
@@ -1282,6 +1336,7 @@ export async function runSyncQueryBenchmark(
             attempt++;
             const backoff = Math.min(2000 * Math.pow(1.5, attempt - 1), 15000);
             await sleep(backoff);
+            if (isBenchmarkCancelled(benchmarkId)) return;
             continue;
           }
           currentState.sync.errors++;
@@ -1313,12 +1368,18 @@ export async function runSyncQueryBenchmark(
       } catch (err) {
         attempt++;
         if (attempt >= 4) {
-          console.error(`[sync-query] Giving up after ${attempt} attempts:`, err);
+          const msg = err instanceof Error ? err.message : String(err);
+          console.error(`[sync-query] Giving up after ${attempt} attempts:`, msg);
           currentState.sync.errors++;
+          // Remember why we stopped so we can attach it to the run. Without
+          // this the UI would silently show partial data and still try to
+          // declare a winner comparing an incomplete sync vs a complete bulk.
+          aborted = `Sync pagination aborted after ${attempt} failed attempts on a page: ${msg}`;
           hasNext = false;
           break;
         }
         await sleep(1000 * attempt);
+        if (isBenchmarkCancelled(benchmarkId)) return;
       }
     }
   }
@@ -1328,13 +1389,20 @@ export async function runSyncQueryBenchmark(
     finalState.sync.done = true;
     finalState.sync.finishedAt = Date.now();
     finalState.sync.avgConcurrency = 1; // paginated — one in-flight at a time
+    if (aborted) {
+      // Surface the abort reason on the bulk side's `error` field — that's
+      // what the results view displays in the "completed with errors"
+      // banner. Only set it if bulk didn't already set its own error.
+      if (!finalState.bulk.error) finalState.bulk.error = aborted;
+    }
     const duration = (finalState.sync.finishedAt - startedAt) / 1000;
     const ptsPerSec = finalState.sync.pointsConsumed / Math.max(duration, 0.001);
     console.log(
       `[sync-query] Done: ${finalState.sync.completed} products, ` +
       `${finalState.sync.pointsConsumed.toFixed(0)} pts ` +
       `(${ptsPerSec.toFixed(0)} pts/sec), ` +
-      `${duration.toFixed(1)}s`,
+      `${duration.toFixed(1)}s` +
+      (aborted ? ` [ABORTED]` : ""),
     );
     pushTimeline(finalState);
   }
@@ -1393,6 +1461,10 @@ export async function runBulkQueryBenchmark(
       await sleep(3000);
       const currentState = getBenchmark(benchmarkId);
       if (!currentState) return;
+      if (currentState.cancelled) {
+        console.log("[bulk-query] Cancelled — exiting poll");
+        return;
+      }
       try {
         const pollResp = await admin.graphql(BULK_OPERATIONS_POLL, {
           variables: { ids: `id:${idOnly}` },

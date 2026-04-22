@@ -5,6 +5,15 @@ import {
   VARIANTS_PER_PRODUCT_CHOICES,
   recommendedOperationsCount,
 } from "../lib/product-generator";
+import {
+  BULK_OPERATION_RUN_MUTATION,
+  BULK_OPERATION_RUN_QUERY,
+  PRODUCTS_BULK_QUERY,
+  PRODUCTS_PAGINATED_QUERY,
+  PRODUCT_CREATE,
+  PRODUCT_CREATE_BULK_MUTATION,
+} from "../lib/graphql/mutations";
+import { QueryPreview } from "./QueryPreview";
 
 type BenchmarkType = "mutations" | "queries";
 
@@ -27,6 +36,92 @@ interface BenchmarkFormProps {
 }
 
 const QUERY_PAGE_SIZE_CHOICES = [50, 100, 150, 200, 250] as const;
+
+/**
+ * Example variables payload for the sync `productCreate` mutation. Shows
+ * the full field shape we push on every request — title, descriptionHtml,
+ * SEO, productOptions, 11 metafields. Abbreviated for readability (the
+ * actual generator varies the content per product).
+ */
+const PRODUCT_CREATE_SAMPLE_VARS = JSON.stringify(
+  {
+    product: {
+      title: "Lightweight Running Shoes — Obsidian (A100)",
+      descriptionHtml: "<h2>Lightweight Running Shoes</h2>\n<p>...</p>",
+      vendor: "StrideForce Athletics",
+      productType: "Running Shoes",
+      tags: [
+        "benchmark-test",
+        "benchmark-demo",
+        "running-shoes",
+        "lightweight",
+        "spring-2026",
+      ],
+      status: "DRAFT",
+      giftCard: false,
+      seo: {
+        title: "Lightweight Running Shoes — StrideForce Athletics",
+        description: "Engineered for the long run.",
+      },
+      productOptions: [
+        {
+          name: "Size",
+          values: [{ name: "US 8" }, { name: "US 9" }, { name: "US 10" }],
+        },
+        {
+          name: "Color",
+          values: [{ name: "Obsidian" }, { name: "Arctic White" }],
+        },
+      ],
+      metafields: [
+        { namespace: "custom", key: "material", type: "single_line_text_field", value: "Engineered mesh" },
+        { namespace: "custom", key: "origin_country", type: "single_line_text_field", value: "United States" },
+        { namespace: "custom", key: "weight_grams", type: "number_integer", value: "340" },
+        { namespace: "custom", key: "warranty_months", type: "number_integer", value: "24" },
+        { namespace: "custom", key: "sustainability_score", type: "number_integer", value: "78" },
+        { namespace: "custom", key: "launch_date", type: "date", value: "2026-03-15" },
+        { namespace: "custom", key: "care_instructions", type: "multi_line_text_field", value: "Hand-wash with..." },
+        { namespace: "custom", key: "dimensions", type: "json", value: '{"length_mm":280,"width_mm":110,"height_mm":95}' },
+        { namespace: "custom", key: "use_cases", type: "list.single_line_text_field", value: '["road-running","trail"]' },
+        { namespace: "custom", key: "seasons", type: "list.single_line_text_field", value: '["ss26"]' },
+        { namespace: "custom", key: "highlights", type: "list.single_line_text_field", value: '["28mm heel stack","..."]' },
+      ],
+    },
+  },
+  null,
+  2,
+);
+
+/**
+ * Example JSONL payload we upload for the bulk path. Each line is one
+ * `ProductCreateInput` wrapped in `{ input: ... }`. Shopify replays the
+ * mutation once per line server-side.
+ */
+const BULK_MUTATION_JSONL_SAMPLE = [
+  JSON.stringify({ input: { title: "Lightweight Running Shoes — Obsidian (A100)", vendor: "StrideForce Athletics", productType: "Running Shoes", status: "DRAFT" } }),
+  JSON.stringify({ input: { title: "Small-Batch Coffee — Coarse (B101)", vendor: "Summit Roasters Co.", productType: "Coffee", status: "DRAFT" } }),
+  JSON.stringify({ input: { title: "Expedition-Ready Backpack — Canyon Red (C102)", vendor: "Trailhead Gear", productType: "Backpack", status: "DRAFT" } }),
+  "... one JSON line per product ...",
+].join("\n");
+
+/** Variables we pass to `bulkOperationRunMutation`. */
+const BULK_MUTATION_VARS = JSON.stringify(
+  {
+    mutation: "mutation productCreate($input: ProductCreateInput!) { productCreate(product: $input) { product { id title } userErrors { field message } } }",
+    stagedUploadPath: "tmp/1234567890/bulk/abc123/products.jsonl",
+  },
+  null,
+  2,
+);
+
+/** Variables we pass to `bulkOperationRunQuery`. */
+const BULK_QUERY_VARS = JSON.stringify(
+  {
+    query: "{ products { edges { node { id title ... } } } }",
+  },
+  null,
+  2,
+);
 
 export function BenchmarkForm({
   benchmarkType,
@@ -80,9 +175,40 @@ export function BenchmarkForm({
     queryPageSize,
   ]);
 
+  /**
+   * Shared header with a type toggle. Switching benchmark type is wired to
+   * the URL (loader re-reads `?type=`), so we just navigate rather than
+   * lifting a type-setting callback into the parent.
+   */
+  const typeToggle = (
+    <s-section heading={
+      isQuery ? "Bulk Query Benchmark" : "Bulk Mutation Benchmark"
+    }>
+      <s-stack direction="inline" gap="base" align-items="center">
+        <s-text color="subdued">Running:</s-text>
+        {isQuery ? (
+          <s-badge tone="success">Queries — read</s-badge>
+        ) : (
+          <s-badge tone="info">Mutations — write</s-badge>
+        )}
+        <div style={{ flex: 1 }} />
+        <s-button
+          variant="tertiary"
+          href={isQuery ? "/app/run?type=mutations" : "/app/run?type=queries"}
+        >
+          {isQuery ? "Switch to Mutations" : "Switch to Queries"}
+        </s-button>
+        <s-button variant="tertiary" href="/app">
+          ← Back
+        </s-button>
+      </s-stack>
+    </s-section>
+  );
+
   if (isQuery) {
     return (
       <>
+        {typeToggle}
         <s-section heading="Benchmark Configuration">
           <s-paragraph>
             Export every product in your store using both the{" "}
@@ -148,6 +274,82 @@ export function BenchmarkForm({
           </s-box>
 
           <div style={{ marginTop: "16px" }}>
+            <QueryPreview
+              heading="GraphQL operations we'll run"
+              blocks={[
+                {
+                  label: "Sync",
+                  tone: "info",
+                  caption: (
+                    <>
+                      Called in a loop from the server:{" "}
+                      <code>{`admin.graphql(query, { variables: { first, after } })`}</code>
+                    </>
+                  ),
+                  samples: [
+                    {
+                      label: "Query",
+                      language: "graphql",
+                      code: PRODUCTS_PAGINATED_QUERY,
+                    },
+                    {
+                      label: "Variables",
+                      language: "json",
+                      caption: <>Paging parameters for each page of the export.</>,
+                      code: JSON.stringify(
+                        { first: queryPageSize, after: null },
+                        null,
+                        2,
+                      ),
+                    },
+                  ],
+                },
+                {
+                  label: "Bulk",
+                  tone: "success",
+                  caption: (
+                    <>
+                      One server-side call:{" "}
+                      <code>bulkOperationRunQuery</code> with the query string
+                      passed as an argument; Shopify walks the whole
+                      connection server-side and streams JSONL to a signed
+                      URL we download when it completes.
+                    </>
+                  ),
+                  samples: [
+                    {
+                      label: "Outer mutation",
+                      language: "graphql",
+                      caption: (
+                        <>
+                          What we send to <code>admin.graphql(...)</code>.
+                        </>
+                      ),
+                      code: BULK_OPERATION_RUN_QUERY,
+                    },
+                    {
+                      label: "Variables",
+                      language: "json",
+                      caption: (
+                        <>
+                          The <code>query</code> string argument — the full
+                          value is shown below.
+                        </>
+                      ),
+                      code: BULK_QUERY_VARS,
+                    },
+                    {
+                      label: "Query string we send as the `query` argument",
+                      language: "graphql",
+                      code: PRODUCTS_BULK_QUERY,
+                    },
+                  ],
+                },
+              ]}
+            />
+          </div>
+
+          <div style={{ marginTop: "16px" }}>
             <s-button
               variant="primary"
               onClick={handleRun}
@@ -166,6 +368,7 @@ export function BenchmarkForm({
 
   return (
     <>
+      {typeToggle}
       <s-section heading="Benchmark Configuration">
         <s-paragraph>
           Create products using both the <s-text type="strong">Synchronous GraphQL API</s-text> and{" "}
@@ -321,6 +524,97 @@ export function BenchmarkForm({
             </s-stack>
           </s-box>
         </s-stack>
+
+        <div style={{ marginTop: "16px" }}>
+          <QueryPreview
+            heading="GraphQL operations we'll run"
+            blocks={[
+              {
+                label: "Sync",
+                tone: "info",
+                caption: (
+                  <>
+                    Called once per product from the server:{" "}
+                    <code>{`admin.graphql(query, { variables: { product } })`}</code>
+                  </>
+                ),
+                samples: [
+                  {
+                    label: "Mutation",
+                    language: "graphql",
+                    code: PRODUCT_CREATE,
+                  },
+                  {
+                    label: "Variables (one example product)",
+                    language: "json",
+                    caption: (
+                      <>
+                        The generator produces a unique payload per product
+                        with 11 metafields, full SEO, and up to 100 variants.
+                      </>
+                    ),
+                    code: PRODUCT_CREATE_SAMPLE_VARS,
+                  },
+                ],
+              },
+              {
+                label: "Bulk",
+                tone: "success",
+                caption: (
+                  <>
+                    Three steps: (1){" "}
+                    <code>stagedUploadsCreate</code> to reserve a signed
+                    upload URL, (2) <code>POST</code> the JSONL file to that
+                    URL, (3) <code>bulkOperationRunMutation</code> pointing at
+                    the uploaded path — Shopify replays the mutation server
+                    side, once per JSONL line.
+                  </>
+                ),
+                samples: [
+                  {
+                    label: "Outer mutation",
+                    language: "graphql",
+                    caption: (
+                      <>
+                        What we send to <code>admin.graphql(...)</code> after
+                        the JSONL upload finishes.
+                      </>
+                    ),
+                    code: BULK_OPERATION_RUN_MUTATION,
+                  },
+                  {
+                    label: "Variables",
+                    language: "json",
+                    caption: (
+                      <>
+                        The <code>mutation</code> string (shown below) plus
+                        the staged upload path we got from{" "}
+                        <code>stagedUploadsCreate</code>.
+                      </>
+                    ),
+                    code: BULK_MUTATION_VARS,
+                  },
+                  {
+                    label: "Mutation string we send as the `mutation` argument",
+                    language: "graphql",
+                    code: PRODUCT_CREATE_BULK_MUTATION,
+                  },
+                  {
+                    label: "JSONL file uploaded to the staged path",
+                    language: "json",
+                    caption: (
+                      <>
+                        One JSON line per product — Shopify runs the mutation
+                        above once for each line, using the object as <code>$input</code>.
+                      </>
+                    ),
+                    code: BULK_MUTATION_JSONL_SAMPLE,
+                  },
+                ],
+              },
+            ]}
+          />
+        </div>
 
         <s-divider />
 

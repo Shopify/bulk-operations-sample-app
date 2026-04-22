@@ -1,6 +1,6 @@
 import type { ActionFunctionArgs } from "react-router";
 import { data } from "react-router";
-import { authenticate } from "../shopify.server";
+import { authenticate, resilientAdminForShop } from "../shopify.server";
 import {
   MAX_BULK_OPS,
   MAX_VARIANTS_PER_PRODUCT,
@@ -28,7 +28,13 @@ function normalizeType(v: FormDataEntryValue | null): BenchmarkType {
 }
 
 export const action = async ({ request }: ActionFunctionArgs) => {
-  const { admin } = await authenticate.admin(request);
+  const { admin, session } = await authenticate.admin(request);
+
+  // Wrap the admin client so background tasks survive an offline access-
+  // token rotation. Uses the fast path (the admin we already have) for
+  // every call; only falls back to a fresh session-store lookup if we
+  // ever see a `Missing access token` error.
+  const resilientAdmin = resilientAdminForShop(session.shop, admin);
 
   // Block benchmark creation while a nuke is running.
   const activeNuke = await getCurrentNukeRun();
@@ -75,8 +81,8 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       try {
         // Fire sync and bulk concurrently so both clocks race from t=0.
         await Promise.all([
-          runSyncQueryBenchmark(admin, benchmark.id, queryPageSize),
-          runBulkQueryBenchmark(admin, benchmark.id),
+          runSyncQueryBenchmark(resilientAdmin, benchmark.id, queryPageSize),
+          runBulkQueryBenchmark(resilientAdmin, benchmark.id),
         ]);
 
         const finalState = getBenchmark(benchmark.id);
@@ -143,10 +149,10 @@ export const action = async ({ request }: ActionFunctionArgs) => {
 
   const runAll = async () => {
     try {
-      const ok = await prepareBulkBenchmark(admin, benchmark.id);
+      const ok = await prepareBulkBenchmark(resilientAdmin, benchmark.id);
       if (!ok) {
         console.error("[bulk] Preparation failed — running sync only");
-        await runSyncBenchmark(admin, benchmark.id, plan!);
+        await runSyncBenchmark(resilientAdmin, benchmark.id, plan!);
         const state = getBenchmark(benchmark.id);
         if (state && !state.saved) {
           await completeBenchmark(state);
@@ -168,8 +174,8 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       }
 
       await Promise.all([
-        pollBulkBenchmarks(admin, benchmark.id),
-        runSyncBenchmark(admin, benchmark.id, plan!),
+        pollBulkBenchmarks(resilientAdmin, benchmark.id),
+        runSyncBenchmark(resilientAdmin, benchmark.id, plan!),
       ]);
 
       const finalState = getBenchmark(benchmark.id);
@@ -192,7 +198,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
 
         if (finalState.autoCleanup) {
           console.log(`[benchmark] Auto-cleanup enabled — scheduling cleanup for ${benchmark.id}`);
-          runBenchmarkCleanup(admin, benchmark.id).catch((err) => {
+          runBenchmarkCleanup(resilientAdmin, benchmark.id).catch((err) => {
             console.error(`[benchmark] Auto-cleanup failed for ${benchmark.id}:`, err);
           });
         }

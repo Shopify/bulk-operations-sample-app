@@ -45,6 +45,10 @@ function BenchmarkCard({
   bullets,
   ctaHref,
   ctaLabel,
+  disabled,
+  disabledReason,
+  resumeHref,
+  resumeLabel,
 }: {
   tone: "info" | "success";
   badge: string;
@@ -53,6 +57,13 @@ function BenchmarkCard({
   bullets: string[];
   ctaHref: string;
   ctaLabel: string;
+  /** When true, the primary CTA is greyed out and doesn't link anywhere. */
+  disabled?: boolean;
+  /** Short explanation shown in place of the CTA when disabled. */
+  disabledReason?: string;
+  /** If set, a secondary CTA is added (e.g. "View progress" for an in-flight run). */
+  resumeHref?: string;
+  resumeLabel?: string;
 }) {
   return (
     <s-box padding="large-100" background="subdued" border-radius="large-100">
@@ -69,11 +80,25 @@ function BenchmarkCard({
             </s-text>
           ))}
         </s-stack>
-        <div>
-          <s-button variant="primary" href={ctaHref}>
-            {ctaLabel}
-          </s-button>
-        </div>
+        <s-stack direction="inline" gap="base" align-items="center">
+          {disabled ? (
+            <s-button variant="primary" disabled>
+              {ctaLabel}
+            </s-button>
+          ) : (
+            <s-button variant="primary" href={ctaHref}>
+              {ctaLabel}
+            </s-button>
+          )}
+          {resumeHref && resumeLabel && (
+            <s-button variant="secondary" href={resumeHref}>
+              {resumeLabel}
+            </s-button>
+          )}
+        </s-stack>
+        {disabled && disabledReason && (
+          <s-text color="subdued">{disabledReason}</s-text>
+        )}
       </s-stack>
     </s-box>
   );
@@ -86,6 +111,25 @@ export default function Landing() {
   const hasRunning = runningBenchmarkId !== null;
   const runningLabel = runningBenchmarkType === "queries" ? "query" : "mutation";
   const nukeActive = nukeStatus !== null;
+  const anyActive = hasRunning || nukeActive;
+
+  // Disable CTAs when anything blocks a new run. If a benchmark is already
+  // in progress, surface a "View progress" button on the matching card so
+  // the user has a clear path forward without leaving the landing page.
+  const mutationDisabled = anyActive;
+  const queryDisabled = anyActive;
+  const mutationDisabledReason = nukeActive
+    ? "A store-wide delete is in progress."
+    : hasRunning
+      ? `A ${runningLabel} benchmark is already running.`
+      : undefined;
+  const queryDisabledReason = mutationDisabledReason;
+  const mutationResumeHref = hasRunning && runningBenchmarkType === "mutations"
+    ? "/app/run?type=mutations"
+    : undefined;
+  const queryResumeHref = hasRunning && runningBenchmarkType === "queries"
+    ? "/app/run?type=queries"
+    : undefined;
 
   return (
     <s-page heading="Bulk Operations Benchmark">
@@ -158,6 +202,10 @@ export default function Landing() {
               ]}
               ctaHref="/app/run?type=mutations"
               ctaLabel="Run Mutation Benchmark"
+              disabled={mutationDisabled}
+              disabledReason={mutationDisabledReason}
+              resumeHref={mutationResumeHref}
+              resumeLabel={mutationResumeHref ? "View progress" : undefined}
             />
           </div>
           <div style={{ flex: "1 1 380px", minWidth: "340px" }}>
@@ -179,6 +227,10 @@ export default function Landing() {
               ]}
               ctaHref="/app/run?type=queries"
               ctaLabel="Run Query Benchmark"
+              disabled={queryDisabled}
+              disabledReason={queryDisabledReason}
+              resumeHref={queryResumeHref}
+              resumeLabel={queryResumeHref ? "View progress" : undefined}
             />
           </div>
         </div>

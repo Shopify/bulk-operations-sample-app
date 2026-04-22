@@ -7,55 +7,16 @@
  */
 
 /**
- * Field selection used by both the sync pagination and bulk query paths.
+ * Sync path: paginate through every product with the full field selection.
  * Mirrors the mutation input shape so we're measuring an apples-to-apples
  * "export every product we just created" workload: title, descriptionHtml,
  * SEO, tags, options, metafields, and every variant with its pricing data.
- */
-export const PRODUCT_QUERY_FIELDS = `
-  id
-  handle
-  title
-  descriptionHtml
-  vendor
-  productType
-  tags
-  status
-  createdAt
-  updatedAt
-  onlineStoreUrl
-  seo { title description }
-  options { id name position values }
-  metafields(first: 20) { edges { node { namespace key type value } } }
-  variants(first: 100) {
-    edges {
-      node {
-        id
-        title
-        sku
-        barcode
-        price
-        compareAtPrice
-        position
-        availableForSale
-        inventoryQuantity
-        selectedOptions { name value }
-      }
-    }
-  }
-  media(first: 10) {
-    edges {
-      node {
-        id
-        mediaContentType
-      }
-    }
-  }
-`;
-
-/**
- * Sync path: paginate through every product with the full field selection.
- * The `products` root connection is the canonical way to export products.
+ *
+ * Note: these are written as flat, pre-indented template strings (no
+ * interpolation of nested fragments) so the code blocks we display in the
+ * benchmark-form preview render cleanly. Previously we had a shared
+ * `PRODUCT_QUERY_FIELDS` constant interpolated via `${...}`, but that mixed
+ * indentation levels and made the rendered block look jagged.
  */
 export const PRODUCTS_PAGINATED_QUERY = `#graphql
   query paginatedProducts($first: Int!, $after: String) {
@@ -63,7 +24,44 @@ export const PRODUCTS_PAGINATED_QUERY = `#graphql
       edges {
         cursor
         node {
-          ${PRODUCT_QUERY_FIELDS}
+          id
+          handle
+          title
+          descriptionHtml
+          vendor
+          productType
+          tags
+          status
+          createdAt
+          updatedAt
+          onlineStoreUrl
+          seo { title description }
+          options { id name position values }
+          metafields(first: 20) { edges { node { namespace key type value } } }
+          variants(first: 100) {
+            edges {
+              node {
+                id
+                title
+                sku
+                barcode
+                price
+                compareAtPrice
+                position
+                availableForSale
+                inventoryQuantity
+                selectedOptions { name value }
+              }
+            }
+          }
+          media(first: 10) {
+            edges {
+              node {
+                id
+                mediaContentType
+              }
+            }
+          }
         }
       }
       pageInfo { hasNextPage endCursor }
@@ -72,16 +70,54 @@ export const PRODUCTS_PAGINATED_QUERY = `#graphql
 `;
 
 /**
- * Bulk query equivalent of {@link PRODUCTS_PAGINATED_QUERY}. Passed to
- * `bulkOperationRunQuery`. Bulk queries don't support pagination args —
- * Shopify walks the whole connection server-side, so we drop `first`/`after`.
- * Nested connections are emitted as separate JSONL lines with `__parentId`.
+ * Bulk query equivalent of {@link PRODUCTS_PAGINATED_QUERY}. Passed as the
+ * `query` argument to `bulkOperationRunQuery`. Bulk queries don't support
+ * pagination args — Shopify walks the whole connection server-side, so we
+ * drop `first`/`after`. Nested connections are emitted as separate JSONL
+ * lines with `__parentId`.
  */
 export const PRODUCTS_BULK_QUERY = `{
   products {
     edges {
       node {
-        ${PRODUCT_QUERY_FIELDS}
+        id
+        handle
+        title
+        descriptionHtml
+        vendor
+        productType
+        tags
+        status
+        createdAt
+        updatedAt
+        onlineStoreUrl
+        seo { title description }
+        options { id name position values }
+        metafields(first: 20) { edges { node { namespace key type value } } }
+        variants(first: 100) {
+          edges {
+            node {
+              id
+              title
+              sku
+              barcode
+              price
+              compareAtPrice
+              position
+              availableForSale
+              inventoryQuantity
+              selectedOptions { name value }
+            }
+          }
+        }
+        media(first: 10) {
+          edges {
+            node {
+              id
+              mediaContentType
+            }
+          }
+        }
       }
     }
   }

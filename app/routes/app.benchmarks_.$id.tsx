@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { LoaderFunctionArgs, HeadersFunction } from "react-router";
 import { useLoaderData, redirect } from "react-router";
 import { data } from "react-router";
@@ -6,6 +7,7 @@ import { authenticate } from "../shopify.server";
 import { getBenchmarkById } from "../lib/benchmark-db.server";
 import { BenchmarkResults } from "../components/BenchmarkResults";
 import type { BenchmarkResultsData } from "../components/BenchmarkResults";
+import { BenchmarkReplay } from "../components/BenchmarkReplay";
 
 export const loader = async ({ request, params }: LoaderFunctionArgs) => {
   await authenticate.admin(request);
@@ -32,9 +34,11 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
 
   // Transform to BenchmarkResultsData shape
   const resultsData: BenchmarkResultsData = {
+    type: (benchmark.type === "queries" ? "queries" : "mutations"),
     config: {
       productCount: benchmark.productCount,
       variantsPerProduct: benchmark.variantsPerProduct,
+      queryPageSize: benchmark.queryPageSize,
     },
     startedAt: new Date(benchmark.createdAt).getTime(),
     sync: {
@@ -66,6 +70,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
 
 export default function BenchmarkDetailPage() {
   const { benchmark, resultsData } = useLoaderData<typeof loader>();
+  const [replayMode, setReplayMode] = useState(false);
 
   return (
     <s-page
@@ -92,7 +97,14 @@ export default function BenchmarkDetailPage() {
             "The benchmark was interrupted before it could finish. The numbers below are partial."}
         </s-banner>
       )}
-      <BenchmarkResults data={resultsData} />
+      {replayMode ? (
+        <BenchmarkReplay data={resultsData} onExit={() => setReplayMode(false)} />
+      ) : (
+        <BenchmarkResults
+          data={resultsData}
+          onReplay={() => setReplayMode(true)}
+        />
+      )}
 
       <div style={{ marginTop: "16px" }}>
         <s-button href="/app/benchmarks" variant="tertiary">
