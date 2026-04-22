@@ -418,6 +418,7 @@ export function BenchmarkProgress({ data, onCancel, isCanceling, onRefresh, isRe
           data={data.timeline}
           totalProducts={data.config.productCount}
           yAxisLabel={`Products ${isQuery ? "Exported" : "Imported"}`}
+          live={!data.sync.done || !data.bulk.done}
         />
       </s-section>
     </>

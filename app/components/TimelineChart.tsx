@@ -26,6 +26,14 @@ interface TimelineChartProps {
    * "Products Exported".
    */
   yAxisLabel?: string;
+  /**
+   * Live-running benchmark. When true the x-axis extends past the current
+   * data tip — either to the projected ETA based on current throughput, or
+   * to a fixed headroom if we don't have enough data to project yet. This
+   * keeps the lines moving across the chart instead of pinned to the
+   * right edge where progress isn't visible.
+   */
+  live?: boolean;
 }
 
 /**
@@ -58,7 +66,7 @@ function getTimeAxisLabel(maxSeconds: number): string {
  * recharts either plots a tick per data point (unreadable at minute scale)
  * or picks awkward intervals like 26s, 43s.
  */
-function computeTimeTicks(maxSeconds: number): number[] {
+function computeTimeTicks(maxSeconds: number, options?: { pinLast?: boolean }): number[] {
   if (maxSeconds <= 0) return [0];
 
   // Candidate step sizes that produce round, readable labels.
@@ -73,8 +81,13 @@ function computeTimeTicks(maxSeconds: number): number[] {
 
   const ticks: number[] = [];
   for (let t = 0; t <= maxSeconds; t += step) ticks.push(t);
-  // Always include the final point so the chart doesn't look truncated.
-  if (ticks[ticks.length - 1] !== maxSeconds) ticks.push(maxSeconds);
+  // Pin the final tick to the actual max when requested. Useful on
+  // completed runs to show the precise end time (e.g. "3m11s"). Avoided on
+  // live runs because the projected domain keeps shifting and the
+  // ragged tick label would flicker every poll.
+  if (options?.pinLast && ticks[ticks.length - 1] !== maxSeconds) {
+    ticks.push(maxSeconds);
+  }
   return ticks;
 }
 
@@ -92,7 +105,50 @@ function niceCeil(value: number): number {
   return nice * magnitude;
 }
 
-export function TimelineChart({ data, totalProducts, yAxisLabel = "Products Created" }: TimelineChartProps) {
+/**
+ * Pick an x-axis upper bound. Static for completed runs (current tip);
+ * projected for live runs so the lines move across the chart.
+ *
+ * The projection takes the best (highest) rate of {sync, bulk} and
+ * extrapolates to `totalProducts`. Clamped to [1.3× elapsed, 3× elapsed]
+ * so we don't end up with an absurdly long horizon when the benchmark
+ * just started (rate noisy) or, conversely, a domain that barely leaves
+ * the tip any room when we're almost done.
+ */
+function projectedDomainMax(
+  maxSeconds: number,
+  finalData: Array<Record<string, number>>,
+  totalProducts: number,
+): number {
+  if (maxSeconds <= 0 || finalData.length === 0) return 1;
+  const latest = finalData[finalData.length - 1]!;
+  const syncNow = (latest["Sync API"] as number) || 0;
+  const bulkNow = (latest["Bulk API"] as number) || 0;
+  const bestProgress = Math.max(syncNow, bulkNow);
+
+  // Haven't made real progress yet — give ourselves a fixed 30s/30% window
+  // past the current tip so the lines aren't right up against the edge.
+  if (bestProgress <= 0 || totalProducts <= 0) {
+    return Math.max(maxSeconds + 30, Math.ceil(maxSeconds * 1.3));
+  }
+
+  // Extrapolate: at the current best rate, how long to hit totalProducts?
+  const fraction = bestProgress / totalProducts;
+  if (fraction >= 1) return maxSeconds; // already done — no projection needed
+  const projected = Math.ceil(maxSeconds / fraction);
+
+  // Clamp so the chart always has breathing room but never wildly oversized.
+  const minHorizon = Math.ceil(maxSeconds * 1.3);
+  const maxHorizon = Math.max(maxSeconds * 3, maxSeconds + 60);
+  return Math.min(Math.max(projected, minHorizon), maxHorizon);
+}
+
+export function TimelineChart({
+  data,
+  totalProducts,
+  yAxisLabel = "Products Created",
+  live = false,
+}: TimelineChartProps) {
   // Determine how many bulk sub-ops exist
   const maxOps = data.reduce((max, p) => Math.max(max, p.bulkOps?.length || 0), 0);
 
@@ -150,7 +206,13 @@ export function TimelineChart({ data, totalProducts, yAxisLabel = "Products Crea
     );
   }
 
-  const xTicks = computeTimeTicks(maxSeconds);
+  // For live runs, project the domain past the current tip so the lines
+  // visibly march across the chart. For completed runs we pin to the
+  // actual last timestamp.
+  const domainMax = live
+    ? projectedDomainMax(maxSeconds, finalData, totalProducts)
+    : maxSeconds;
+  const xTicks = computeTimeTicks(domainMax, { pinLast: !live });
   // Clamp the y-axis upper bound to either the configured total (for
   // mutation runs where we know it up front) or the nice-ceil of the
   // highest observed value (for query runs where `totalProducts` comes
@@ -177,9 +239,9 @@ export function TimelineChart({ data, totalProducts, yAxisLabel = "Products Crea
         <XAxis
           dataKey="seconds"
           type="number"
-          domain={[0, maxSeconds]}
+          domain={[0, domainMax]}
           ticks={xTicks}
-          label={{ value: getTimeAxisLabel(maxSeconds), position: "insideBottom", offset: -8 }}
+          label={{ value: getTimeAxisLabel(domainMax), position: "insideBottom", offset: -8 }}
           tickFormatter={(v) => formatTimeLabel(v as number, true)}
           tick={{ fontSize: 12 }}
           tickMargin={8}
