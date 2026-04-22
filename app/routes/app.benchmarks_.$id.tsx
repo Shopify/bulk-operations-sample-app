@@ -72,6 +72,19 @@ export default function BenchmarkDetailPage() {
   const { benchmark, resultsData } = useLoaderData<typeof loader>();
   const [replayMode, setReplayMode] = useState(false);
 
+  // The detail page's "failed" banner would duplicate the yellow
+  // "Incomplete comparison" banner that <BenchmarkResults> already
+  // renders for sync/bulk count gaps. Detect the mismatch case so we
+  // can show a concise red note at the top and let the full explanation
+  // live in BenchmarkResults' banner instead of repeating it.
+  const syncDone = benchmark.syncCompleted > 0;
+  const bulkDone = benchmark.bulkCompleted > 0;
+  const maxCount = Math.max(benchmark.syncCompleted, benchmark.bulkCompleted);
+  const minCount = Math.min(benchmark.syncCompleted, benchmark.bulkCompleted);
+  const mismatchRatio = maxCount > 0 ? (maxCount - minCount) / maxCount : 0;
+  const isCountMismatch =
+    benchmark.status === "failed" && syncDone && bulkDone && mismatchRatio > 0.05;
+
   return (
     <s-page
       heading={`Benchmark — ${benchmark.productCount} products`}
@@ -91,7 +104,7 @@ export default function BenchmarkDetailPage() {
           because at least one path didn't run to completion.
         </s-banner>
       )}
-      {benchmark.status === "failed" && (
+      {benchmark.status === "failed" && !isCountMismatch && (
         <s-banner tone="critical" heading="Benchmark failed">
           {benchmark.bulkError ||
             "The benchmark was interrupted before it could finish. The numbers below are partial."}

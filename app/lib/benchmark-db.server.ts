@@ -143,10 +143,27 @@ export async function completeBenchmark(state: BenchmarkState) {
         : bulkDuration / syncDuration
       : 0;
 
+  // The list page's status badge must match the detail page's verdict.
+  // The detail view's "Incomplete comparison — no winner declared"
+  // warning fires whenever the sync and bulk counts differ by more than
+  // MISMATCH_TOLERANCE; that's the same signal we use here for
+  // `countsComparable`. When that's false it means one side aborted
+  // mid-run (most commonly: sync gave up after auth/throttle retries
+  // while bulk happily ran to completion on Shopify's side). The run as
+  // a whole is a failure, not a clean completion — the timings aren't
+  // apples-to-apples and we can't rank the APIs.
+  //
+  // Before this change the list page rendered these runs with a green
+  // "completed" badge and 0.0x speedup, which was misleading because
+  // the same run's detail view was showing a big yellow warning. Now
+  // they agree: list → red "failed" badge, detail → incomplete-comparison
+  // banner, both sourced from the same countsComparable check.
+  const status = countsComparable ? "completed" : "failed";
+
   return prisma.benchmark.update({
     where: { id: state.id },
     data: {
-      status: "completed",
+      status,
       syncCompleted: state.sync.completed,
       syncTotal: state.sync.total,
       syncErrors: state.sync.errors,
