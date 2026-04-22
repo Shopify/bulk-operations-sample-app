@@ -5,6 +5,12 @@ import {
   LogSeverity,
   shopifyApp,
 } from "@shopify/shopify-app-react-router/server";
+import {
+  shopifyApi,
+  Session,
+  LogSeverity as ApiLogSeverity,
+} from "@shopify/shopify-api";
+import "@shopify/shopify-api/adapters/node";
 import { PrismaSessionStorage } from "@shopify/shopify-app-session-storage-prisma";
 import prisma from "./db.server";
 
@@ -41,6 +47,25 @@ export const unauthenticated = shopify.unauthenticated;
 export const login = shopify.login;
 export const registerWebhooks = shopify.registerWebhooks;
 export const sessionStorage = shopify.sessionStorage;
+
+/**
+ * Direct handle to the lower-level shopify-api instance. `shopifyApp()`
+ * doesn't expose its internal `api` so we build one with the same
+ * credentials — this gives us access to `api.auth.refreshToken`, which
+ * the high-level SDK only calls conditionally (when the stored session's
+ * declared `expires` is within 5 minutes). We need to force a real OAuth
+ * refresh when Shopify has invalidated a token server-side even though
+ * our stored `expires` timestamp says otherwise.
+ */
+const api = shopifyApi({
+  apiKey: process.env.SHOPIFY_API_KEY || "",
+  apiSecretKey: process.env.SHOPIFY_API_SECRET || "",
+  apiVersion: ApiVersion.April26,
+  scopes: process.env.SCOPES?.split(","),
+  hostName: (process.env.SHOPIFY_APP_URL || "").replace(/^https?:\/\//, ""),
+  isEmbeddedApp: true,
+  logger: { level: ApiLogSeverity.Warning },
+});
 
 /**
  * Shape we pass around for long-running background tasks. Matches the minimal
@@ -85,6 +110,56 @@ function isAuthFailure(err: unknown): boolean {
   return false;
 }
 
+/** Max refresh attempts before giving up on an auth-failed request. */
+const MAX_REFRESH_ATTEMPTS = 3;
+/** Backoff between refresh attempts. Exponential: 500ms, 1s, 2s. */
+const REFRESH_BACKOFF_MS = [500, 1000, 2000];
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+/**
+ * Force a real OAuth refresh of the offline session for `shop`.
+ *
+ * The high-level SDK's `unauthenticated.admin(shop)` only triggers an
+ * actual OAuth refresh when the stored session's declared `expires` is
+ * within 5 minutes. That's fine for the "token is about to expire"
+ * case, but Shopify can invalidate a token server-side *before* its
+ * declared expiry (admin revokes it, scope changes, Shopify rotates
+ * for security, etc.). In those cases the high-level helper would just
+ * re-read the stale token from storage and we'd get 401 again.
+ *
+ * This bypasses the conditional and calls `api.auth.refreshToken`
+ * directly, using the stored `refreshToken` to mint a brand-new access
+ * token. Writes the refreshed Session back to storage so every other
+ * caller picks up the new credentials on their next load.
+ *
+ * Throws if there's no stored session (app uninstalled), no refresh
+ * token (session predates `expiringOfflineAccessTokens: true`), or if
+ * the OAuth exchange itself fails (refresh token revoked, etc.).
+ */
+async function forceRefreshOfflineSession(shop: string): Promise<Session> {
+  const sessionId = api.session.getOfflineId(shop);
+  const stored = await shopify.sessionStorage.loadSession(sessionId);
+  if (!stored) {
+    throw new Error(
+      `No stored offline session for ${shop} — app may have been uninstalled.`,
+    );
+  }
+  if (!stored.refreshToken) {
+    throw new Error(
+      `Offline session for ${shop} has no refresh_token — cannot recover.`,
+    );
+  }
+  const { session } = await api.auth.refreshToken({
+    shop,
+    refreshToken: stored.refreshToken,
+  });
+  await shopify.sessionStorage.storeSession(session);
+  return session;
+}
+
 /**
  * Build an admin client for a long-running background task.
  *
@@ -96,16 +171,8 @@ function isAuthFailure(err: unknown): boolean {
  * install, refreshable via `refresh_token`) is what background work
  * should be using.
  *
- * `unauthenticated.admin(shop)` internally calls
- * `ensureValidOfflineSession`, which reads the offline session from the
- * Prisma session store and refreshes via OAuth if it's within 5 minutes
- * of expiry. That's the right surface for a background task: long-lived
- * token, built-in refresh, no dependency on the user's browser session.
- *
- * The returned client is wrapped in the same `resilientAdmin` retry
- * shell below so a mid-run token rotation (rare but possible — e.g.
- * admin revokes the token, Shopify invalidates server-side) still has a
- * last-ditch recovery path.
+ * Wrapped in `resilientAdminForShop` so a mid-run auth failure triggers
+ * a forced OAuth refresh with retries instead of aborting the benchmark.
  */
 export async function adminForBackgroundTask(
   shop: string,
@@ -116,18 +183,24 @@ export async function adminForBackgroundTask(
 
 /**
  * Wrap an admin client so long-running background tasks survive a
- * mid-run auth failure.
+ * mid-run auth failure — *even when the stored token's `expires`
+ * timestamp says it's still valid*.
  *
- * Starts by using whatever `admin` you pass in. On an auth failure of
- * either shape detected by `isAuthFailure`, it re-fetches a fresh
- * offline admin via `unauthenticated.admin(shop)` and retries the call
- * once. All subsequent calls reuse the refreshed client so we don't
- * hammer session storage on every mutation.
+ * On an auth failure detected by `isAuthFailure`, we loop up to
+ * `MAX_REFRESH_ATTEMPTS` times:
  *
- * If you're starting a new background task, prefer
- * `adminForBackgroundTask(shop)` — it already wraps the offline admin
- * in this retry shell. This function is still exported for the rare
- * case where you already have an admin client and want to harden it.
+ *   1. Force a real OAuth refresh via `api.auth.refreshToken` (bypasses
+ *      the high-level SDK's "only refresh within 5min of expiry" check).
+ *   2. Build a fresh admin client from the refreshed session.
+ *   3. Retry the GraphQL call.
+ *
+ * Between attempts we back off 500ms / 1s / 2s so a transient OAuth
+ * blip doesn't burn all three attempts in a single spin. All callers
+ * waiting on an in-flight refresh get the same refreshed admin via the
+ * `inFlightRefresh` promise (no stampede on concurrent 401s).
+ *
+ * We only fail the request after all refreshes fail — matches the
+ * user's requirement: "fail only if we can't refresh 3 times".
  */
 export function resilientAdminForShop(
   shop: string,
@@ -139,13 +212,22 @@ export function resilientAdminForShop(
   // promise so late callers get the new admin without stampeding.
   let inFlightRefresh: Promise<ResilientAdmin> | null = null;
 
-  async function refresh(): Promise<ResilientAdmin> {
+  async function refreshOnce(attempt: number): Promise<ResilientAdmin> {
     if (inFlightRefresh) return inFlightRefresh;
     inFlightRefresh = (async () => {
       console.warn(
-        `[shopify] admin client auth failed; refreshing offline session for ${shop}`,
+        `[shopify] auth failure on ${shop} — forcing OAuth refresh ` +
+          `(attempt ${attempt + 1}/${MAX_REFRESH_ATTEMPTS})`,
       );
-      const { admin } = await shopify.unauthenticated.admin(shop);
+      // Force a real OAuth exchange — don't trust the stored `expires`.
+      const refreshedSession = await forceRefreshOfflineSession(shop);
+      // Build a new admin client from the freshly-minted session. This
+      // path bypasses `ensureValidOfflineSession` (which would re-check
+      // expiry), because we just wrote the refreshed session back to
+      // storage and know it's valid.
+      const { admin } = await shopify.unauthenticated.admin(
+        refreshedSession.shop,
+      );
       current = admin;
       return admin;
     })();
@@ -162,11 +244,34 @@ export function resilientAdminForShop(
         return await current.graphql(query, options);
       } catch (err) {
         if (!isAuthFailure(err)) throw err;
-        const refreshed = await refresh();
-        // Single retry; don't loop. If the refreshed admin also fails,
-        // surface the error so caller-side retry/error handling behaves
-        // the same as it would without the wrapper.
-        return await refreshed.graphql(query, options);
+        // Refresh-and-retry loop. Keep going as long as each failure is
+        // still an auth failure; bail on any other kind of error.
+        let lastErr: unknown = err;
+        for (let attempt = 0; attempt < MAX_REFRESH_ATTEMPTS; attempt++) {
+          try {
+            const refreshed = await refreshOnce(attempt);
+            return await refreshed.graphql(query, options);
+          } catch (retryErr) {
+            lastErr = retryErr;
+            if (!isAuthFailure(retryErr)) {
+              // Non-auth failure from the retry — stop looping and surface
+              // it; caller's own retry/error logic should handle it.
+              throw retryErr;
+            }
+            const backoff = REFRESH_BACKOFF_MS[attempt] ?? 2000;
+            console.warn(
+              `[shopify] refresh attempt ${attempt + 1} for ${shop} ` +
+                `failed (${(retryErr as Error).message ?? retryErr}); ` +
+                `backing off ${backoff}ms`,
+            );
+            await sleep(backoff);
+          }
+        }
+        // Exhausted all refresh attempts.
+        console.error(
+          `[shopify] Gave up after ${MAX_REFRESH_ATTEMPTS} refresh attempts for ${shop}`,
+        );
+        throw lastErr;
       }
     },
   };
