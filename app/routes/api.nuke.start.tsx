@@ -4,15 +4,15 @@
  */
 import type { ActionFunctionArgs } from "react-router";
 import { data } from "react-router";
-import { authenticate, resilientAdminForShop } from "../shopify.server";
+import { authenticate, adminForBackgroundTask } from "../shopify.server";
 import { startNuke } from "../lib/cleanup.server";
 import { getRunningBenchmark } from "../lib/benchmark-db.server";
 
 export const action = async ({ request }: ActionFunctionArgs) => {
-  const { admin, session } = await authenticate.admin(request);
-  // A store-wide nuke can run for hours on large catalogs; wrap the admin
-  // client so it survives an offline access-token rotation mid-run.
-  const resilientAdmin = resilientAdminForShop(session.shop, admin);
+  // Authorization only — don't use the request-scoped admin for background
+  // work. Use the app's offline session via `adminForBackgroundTask`.
+  const { session } = await authenticate.admin(request);
+  const backgroundAdmin = await adminForBackgroundTask(session.shop);
 
   // A nuke cancels in-flight bulk ops and floods the sync mutation bucket
   // with deletes — running it next to a benchmark wrecks the benchmark.
@@ -29,7 +29,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   }
 
   try {
-    const runId = await startNuke(resilientAdmin);
+    const runId = await startNuke(backgroundAdmin);
     return data({ ok: true, runId });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

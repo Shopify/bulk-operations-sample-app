@@ -3,7 +3,7 @@ import type { LoaderFunctionArgs, ActionFunctionArgs, HeadersFunction } from "re
 import { useLoaderData, Form, useNavigation, useRevalidator } from "react-router";
 import { data } from "react-router";
 import { boundary } from "@shopify/shopify-app-react-router/server";
-import { authenticate, resilientAdminForShop } from "../shopify.server";
+import { authenticate, adminForBackgroundTask } from "../shopify.server";
 import { listBenchmarks, deleteBenchmark, failBenchmark, getBenchmarkById } from "../lib/benchmark-db.server";
 import { getBenchmark } from "../lib/benchmark.server";
 import { runBenchmarkCleanup, getCurrentNukeRun, listNukeRuns } from "../lib/cleanup.server";
@@ -153,11 +153,12 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       );
     }
     // Fire-and-forget — cleanup runs as a background bulk operation,
-    // status is persisted to the Benchmark row. Wrap the admin in a
-    // resilient client so it survives an offline-token rotation during
-    // long cleanup runs.
-    const resilientAdmin = resilientAdminForShop(session.shop, admin);
-    runBenchmarkCleanup(resilientAdmin, benchmarkId).catch((err) => {
+    // status is persisted to the Benchmark row. Use the app's offline
+    // session rather than the request-scoped admin, so the cleanup
+    // keeps working if the user closes the tab or their session token
+    // rotates.
+    const backgroundAdmin = await adminForBackgroundTask(session.shop);
+    runBenchmarkCleanup(backgroundAdmin, benchmarkId).catch((err) => {
       console.error(`[app.benchmarks] cleanup ${benchmarkId}:`, err);
     });
   } else if (action === "cancel") {

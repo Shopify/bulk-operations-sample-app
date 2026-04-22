@@ -4,14 +4,14 @@
  */
 import type { ActionFunctionArgs } from "react-router";
 import { data } from "react-router";
-import { authenticate, resilientAdminForShop } from "../shopify.server";
+import { authenticate, adminForBackgroundTask } from "../shopify.server";
 import { runBenchmarkCleanup } from "../lib/cleanup.server";
 
 export const action = async ({ request }: ActionFunctionArgs) => {
-  const { admin, session } = await authenticate.admin(request);
-  // Per-benchmark cleanup runs as a background bulk delete, which can take
-  // a while on large runs; wrap so we survive an offline-token rotation.
-  const resilientAdmin = resilientAdminForShop(session.shop, admin);
+  // Authorization only. Cleanup is a background bulk delete — use the
+  // app's offline session, not the request's session.
+  const { session } = await authenticate.admin(request);
+  const backgroundAdmin = await adminForBackgroundTask(session.shop);
 
   const formData = await request.formData();
   const benchmarkId = formData.get("benchmarkId");
@@ -20,7 +20,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   }
 
   // Fire and forget. Errors are captured + persisted inside runBenchmarkCleanup.
-  runBenchmarkCleanup(resilientAdmin, benchmarkId).catch((err) => {
+  runBenchmarkCleanup(backgroundAdmin, benchmarkId).catch((err) => {
     console.error(`[api.benchmark.cleanup] ${benchmarkId}:`, err);
   });
 

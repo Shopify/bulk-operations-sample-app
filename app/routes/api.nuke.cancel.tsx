@@ -8,11 +8,15 @@
  */
 import type { ActionFunctionArgs } from "react-router";
 import { data } from "react-router";
-import { authenticate } from "../shopify.server";
+import { authenticate, adminForBackgroundTask } from "../shopify.server";
 import { cancelNukeRun, getCurrentNukeRun } from "../lib/cleanup.server";
 
 export const action = async ({ request }: ActionFunctionArgs) => {
-  const { admin } = await authenticate.admin(request);
+  // Authorization only. `cancelNukeRun` fires a fire-and-forget
+  // `cancelActiveBulkOps` that may run after this response has been sent,
+  // so it needs the offline admin rather than the request's.
+  const { session } = await authenticate.admin(request);
+  const backgroundAdmin = await adminForBackgroundTask(session.shop);
 
   const current = await getCurrentNukeRun();
   if (!current) {
@@ -20,7 +24,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   }
 
   try {
-    await cancelNukeRun(admin, current.id);
+    await cancelNukeRun(backgroundAdmin, current.id);
     return data({ ok: true, runId: current.id });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

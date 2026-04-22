@@ -54,50 +54,119 @@ export type ResilientAdmin = {
 };
 
 /**
- * Wrap an admin client so long-running background tasks survive an offline
- * access-token rotation.
+ * Detect auth failures that a session refresh can fix.
  *
- * The `admin` returned by `authenticate.admin(request)` closes over the
- * session that existed *at the moment of the HTTP request*. For a
- * long-running background task (our 500k-product benchmarks run for tens of
- * minutes, sometimes hours), that reference can go stale — Shopify rotates
- * offline access tokens on a 24h cadence, and any in-memory session we're
- * holding will start throwing `Missing access token when creating GraphQL
- * client` the moment the stored session changes under us.
+ * Two cases we care about:
  *
- * This wrapper starts by using whatever `admin` you pass in (the common
- * case: tokens don't rotate during a single benchmark, and we can use the
- * fast path — no session-store lookup per call). On a `Missing access
- * token` error it swaps in a freshly-acquired admin via
- * `unauthenticated.admin(shop)`, which internally runs
- * `ensureValidOfflineSession` to read + refresh the current session from
- * the Prisma store, and retries the call. All subsequent calls reuse the
- * refreshed client until it fails the same way again.
+ * 1. `Missing access token when creating GraphQL client` — thrown at
+ *    client-construction time by shopify-api when `session.accessToken`
+ *    is falsy. Happens when something in the storage layer has already
+ *    cleared/rotated the stored token.
+ *
+ * 2. `Received an error response (401 Unauthorized) from Shopify` —
+ *    thrown at request time when Shopify rejects the token over the
+ *    wire. This can happen when Shopify rotated the token on its side
+ *    and our cached admin client still holds a reference to the
+ *    pre-rotation access token. The SDK surfaces it as a generic
+ *    HttpResponseError with `.code === 401`.
+ *
+ * Paired with `adminForBackgroundTask` (which always starts from the
+ * offline session) this is a safety net for mid-run rotations.
+ */
+function isAuthFailure(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+  if (msg.includes("missing access token")) return true;
+  // The SDK's HttpResponseError includes code; fall back to message sniffing
+  // when we can't read it directly (e.g. wrapped/re-thrown errors).
+  const code = (err as { code?: number } | undefined)?.code;
+  if (code === 401) return true;
+  if (msg.includes("401 unauthorized") || msg.includes("(401")) return true;
+  if (msg.includes("graphql client: unauthorized")) return true;
+  return false;
+}
+
+/**
+ * Build an admin client for a long-running background task.
+ *
+ * **Always uses the app's offline session.** Never inherits the admin
+ * client that came back from `authenticate.admin(request)` — that one is
+ * tied to the HTTP request's session token, which has a lifetime scoped
+ * to the user's browser tab and can rotate out from under us during a
+ * multi-hour benchmark. An offline session (the one created at app
+ * install, refreshable via `refresh_token`) is what background work
+ * should be using.
+ *
+ * `unauthenticated.admin(shop)` internally calls
+ * `ensureValidOfflineSession`, which reads the offline session from the
+ * Prisma session store and refreshes via OAuth if it's within 5 minutes
+ * of expiry. That's the right surface for a background task: long-lived
+ * token, built-in refresh, no dependency on the user's browser session.
+ *
+ * The returned client is wrapped in the same `resilientAdmin` retry
+ * shell below so a mid-run token rotation (rare but possible — e.g.
+ * admin revokes the token, Shopify invalidates server-side) still has a
+ * last-ditch recovery path.
+ */
+export async function adminForBackgroundTask(
+  shop: string,
+): Promise<ResilientAdmin> {
+  const { admin } = await shopify.unauthenticated.admin(shop);
+  return resilientAdminForShop(shop, admin);
+}
+
+/**
+ * Wrap an admin client so long-running background tasks survive a
+ * mid-run auth failure.
+ *
+ * Starts by using whatever `admin` you pass in. On an auth failure of
+ * either shape detected by `isAuthFailure`, it re-fetches a fresh
+ * offline admin via `unauthenticated.admin(shop)` and retries the call
+ * once. All subsequent calls reuse the refreshed client so we don't
+ * hammer session storage on every mutation.
+ *
+ * If you're starting a new background task, prefer
+ * `adminForBackgroundTask(shop)` — it already wraps the offline admin
+ * in this retry shell. This function is still exported for the rare
+ * case where you already have an admin client and want to harden it.
  */
 export function resilientAdminForShop(
   shop: string,
   initialAdmin: ResilientAdmin,
 ): ResilientAdmin {
   let current: ResilientAdmin = initialAdmin;
+  // Debounce refreshes: if 50 concurrent workers all hit 401 at once,
+  // we only want one session-store refresh, not 50. Reuses the in-flight
+  // promise so late callers get the new admin without stampeding.
+  let inFlightRefresh: Promise<ResilientAdmin> | null = null;
+
+  async function refresh(): Promise<ResilientAdmin> {
+    if (inFlightRefresh) return inFlightRefresh;
+    inFlightRefresh = (async () => {
+      console.warn(
+        `[shopify] admin client auth failed; refreshing offline session for ${shop}`,
+      );
+      const { admin } = await shopify.unauthenticated.admin(shop);
+      current = admin;
+      return admin;
+    })();
+    try {
+      return await inFlightRefresh;
+    } finally {
+      inFlightRefresh = null;
+    }
+  }
 
   return {
     async graphql(query, options) {
       try {
         return await current.graphql(query, options);
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        if (!msg.toLowerCase().includes("missing access token")) {
-          throw err;
-        }
-        // Token rotated or session evicted — pull a fresh admin client and
-        // retry once. Subsequent calls reuse the refreshed client so we
-        // don't hammer session storage on every mutation.
-        console.warn(
-          `[shopify] admin client lost its access token; refreshing session for ${shop}`,
-        );
-        const { admin } = await shopify.unauthenticated.admin(shop);
-        current = admin;
-        return await current.graphql(query, options);
+        if (!isAuthFailure(err)) throw err;
+        const refreshed = await refresh();
+        // Single retry; don't loop. If the refreshed admin also fails,
+        // surface the error so caller-side retry/error handling behaves
+        // the same as it would without the wrapper.
+        return await refreshed.graphql(query, options);
       }
     },
   };
