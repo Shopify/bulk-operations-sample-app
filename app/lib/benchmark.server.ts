@@ -357,6 +357,66 @@ function scheduleEviction(id: string): void {
 }
 
 // ---------------------------------------------------------------------------
+// Helper: reconcile op timing against Shopify's authoritative timestamps
+// ---------------------------------------------------------------------------
+
+/**
+ * Threshold above which we warn about a divergence between our locally
+ * recorded op.startedAt / op.finishedAt and Shopify's authoritative
+ * createdAt / completedAt. A few seconds is expected — round-trip
+ * latency between us seeing the mutationRun call return and Shopify
+ * stamping `createdAt`, plus the poll interval between Shopify stamping
+ * `completedAt` and our poll noticing the terminal status. Anything
+ * significantly larger usually means we dropped a poll, retried through
+ * transient errors, or the process paused (GC, event loop starvation).
+ */
+const SHOPIFY_TIMESTAMP_DRIFT_WARN_MS = 30_000;
+
+/**
+ * Called when a sub-op reaches a terminal status and Shopify has
+ * reported authoritative `createdAt`/`completedAt` timestamps. Replaces
+ * our locally-stamped `startedAt`/`finishedAt` with Shopify's values so
+ * the recorded duration matches what actually happened server-side,
+ * not what we observed through poll latency + retries.
+ *
+ * Logs a warning if the local vs Shopify timestamps diverge by more
+ * than `SHOPIFY_TIMESTAMP_DRIFT_WARN_MS` — useful for spotting stuck
+ * polls or process-level pauses in production.
+ */
+function reconcileOpTimingWithShopify(op: BulkSubOperation, label: string) {
+  if (op.shopifyCreatedAt) {
+    const shopifyStart = new Date(op.shopifyCreatedAt).getTime();
+    if (Number.isFinite(shopifyStart) && shopifyStart > 0) {
+      const drift = Math.abs(shopifyStart - op.startedAt);
+      if (drift > SHOPIFY_TIMESTAMP_DRIFT_WARN_MS) {
+        console.warn(
+          `${label} startedAt drift ${Math.round(drift / 1000)}s — ` +
+            `local=${new Date(op.startedAt).toISOString()} ` +
+            `shopify=${op.shopifyCreatedAt}`,
+        );
+      }
+      op.startedAt = shopifyStart;
+    }
+  }
+  if (op.shopifyCompletedAt) {
+    const shopifyEnd = new Date(op.shopifyCompletedAt).getTime();
+    if (Number.isFinite(shopifyEnd) && shopifyEnd > 0) {
+      if (op.finishedAt) {
+        const drift = Math.abs(shopifyEnd - op.finishedAt);
+        if (drift > SHOPIFY_TIMESTAMP_DRIFT_WARN_MS) {
+          console.warn(
+            `${label} finishedAt drift ${Math.round(drift / 1000)}s — ` +
+              `local=${new Date(op.finishedAt).toISOString()} ` +
+              `shopify=${op.shopifyCompletedAt}`,
+          );
+        }
+      }
+      op.finishedAt = shopifyEnd;
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Helper: push a timeline point
 // ---------------------------------------------------------------------------
 
@@ -1283,6 +1343,11 @@ export async function pollBulkBenchmarks(
           } else {
             subOp.error = `${op.status}${op.errorCode ? ` (${op.errorCode})` : ""}`;
           }
+          // Anchor op.startedAt / op.finishedAt on Shopify's authoritative
+          // timestamps now that the op is terminal. Our locally stamped
+          // values include poll latency and retry overhead; Shopify's
+          // are the source of truth for actual server-side runtime.
+          reconcileOpTimingWithShopify(subOp, `[bulk #${subOp.index}]`);
           console.log(`[bulk #${subOp.index}] Finished: ${op.status} rootObjects=${rootCount}`);
         }
       }
@@ -1648,6 +1713,12 @@ export async function runBulkQueryBenchmark(
               `${node.status}${node.errorCode ? ` (${node.errorCode})` : ""}`;
             subOp.error = currentState.bulk.error;
           }
+          // Anchor op.startedAt / op.finishedAt on Shopify's authoritative
+          // timestamps now that the op is terminal. Keep the aggregate
+          // bulk.finishedAt as our local wall-clock time — that marks the
+          // moment this process saw the run end, which is what the UI's
+          // "Total elapsed" label wants to reflect.
+          reconcileOpTimingWithShopify(subOp, "[bulk-query]");
           currentState.bulk.done = true;
           currentState.bulk.finishedAt = Date.now();
           pushTimeline(currentState);

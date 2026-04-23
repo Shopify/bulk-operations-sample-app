@@ -5,7 +5,7 @@ import { data } from "react-router";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import { authenticate, adminForBackgroundTask } from "../shopify.server";
 import { runBootSweep } from "../lib/benchmark.server";
-import { listBenchmarks, listBenchmarksFull, deleteBenchmark, failBenchmark, getBenchmarkById } from "../lib/benchmark-db.server";
+import { listBenchmarks, deleteBenchmark, failBenchmark, getBenchmarkById } from "../lib/benchmark-db.server";
 import { getBenchmark } from "../lib/benchmark.server";
 import { runBenchmarkCleanup, getCurrentNukeRun, listNukeRuns } from "../lib/cleanup.server";
 import { BULK_OPERATION_CANCEL } from "../lib/graphql/mutations";
@@ -29,112 +29,6 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   const { admin, session } = await authenticate.admin(request);
   const formData = await request.formData();
   const action = formData.get("_action");
-
-  if (action === "backfill") {
-    // Trigger backfill via the backfill API
-    // We handle it inline here using the same admin client
-    const allBenchmarks = await listBenchmarksFull();
-    for (const bm of allBenchmarks) {
-      if (bm.status === "running") continue;
-      const operations = JSON.parse(bm.bulkOperations || "[]");
-      const opsWithIds = operations.filter((op: any) => op.operationId);
-      if (opsWithIds.length === 0) continue;
-
-      const ids = opsWithIds.map((op: any) => op.operationId.replace("gid://shopify/BulkOperation/", ""));
-      const idsQuery = ids.map((id: string) => `id:${id}`).join(" OR ");
-      try {
-        const { BULK_OPERATIONS_POLL } = await import("../lib/graphql/mutations");
-        const resp = await admin.graphql(BULK_OPERATIONS_POLL, { variables: { ids: idsQuery } });
-        const json: any = await resp.json();
-        const nodes: any[] = json?.data?.bulkOperations?.nodes ?? [];
-        const nodeMap = new Map<string, any>();
-        for (const node of nodes) { if (node?.id) nodeMap.set(node.id, node); }
-
-        let updated = false;
-        for (const op of operations) {
-          if (!op.operationId) continue;
-          const shopifyOp = nodeMap.get(op.operationId);
-          if (shopifyOp) {
-            if (shopifyOp.createdAt) op.shopifyCreatedAt = shopifyOp.createdAt;
-            if (shopifyOp.completedAt) op.shopifyCompletedAt = shopifyOp.completedAt;
-            updated = true;
-          }
-        }
-        if (!updated) continue;
-
-        const createdTimes = operations.map((op: any) => op.shopifyCreatedAt ? new Date(op.shopifyCreatedAt).getTime() : 0).filter((t: number) => t > 0);
-        const completedTimes = operations.map((op: any) => op.shopifyCompletedAt ? new Date(op.shopifyCompletedAt).getTime() : 0).filter((t: number) => t > 0);
-        let bulkDuration = bm.bulkDuration;
-        if (createdTimes.length > 0 && completedTimes.length > 0) {
-          bulkDuration = Math.max(...completedTimes) - Math.min(...createdTimes);
-        }
-        const syncDuration = bm.syncDuration;
-        const winner = syncDuration > 0 && bulkDuration > 0 ? (syncDuration <= bulkDuration ? "sync" : "bulk") : "unknown";
-        const speedup = syncDuration > 0 && bulkDuration > 0 ? (winner === "bulk" ? syncDuration / bulkDuration : bulkDuration / syncDuration) : 0;
-
-        // Rebuild timeline from Shopify timestamps
-        // We know: sync finished at syncDuration ms, each bulk op finished at its completedAt
-        const benchmarkStartMs = createdTimes.length > 0 ? Math.min(...createdTimes) : 0;
-        const timeline: any[] = [];
-
-        // Start point
-        timeline.push({
-          timestamp: 0,
-          syncCompleted: 0,
-          bulkCompleted: 0,
-          bulkOps: operations.map(() => 0),
-        });
-
-        // Sync completion point
-        if (syncDuration > 0) {
-          timeline.push({
-            timestamp: syncDuration,
-            syncCompleted: bm.syncTotal,
-            bulkCompleted: 0, // placeholder — will be filled
-            bulkOps: operations.map(() => 0),
-          });
-        }
-
-        // Each bulk op completion — sorted by completedAt
-        const sortedOps = [...operations]
-          .filter((op: any) => op.shopifyCompletedAt)
-          .sort((a: any, b: any) => new Date(a.shopifyCompletedAt).getTime() - new Date(b.shopifyCompletedAt).getTime());
-
-        let runningBulkTotal = 0;
-        for (const op of sortedOps) {
-          runningBulkTotal += op.completed;
-          const opFinishedMs = new Date(op.shopifyCompletedAt).getTime() - benchmarkStartMs;
-          const bulkOps = operations.map((o: any) => {
-            if (o.shopifyCompletedAt && new Date(o.shopifyCompletedAt).getTime() <= new Date(op.shopifyCompletedAt).getTime()) {
-              return o.completed;
-            }
-            return 0;
-          });
-          timeline.push({
-            timestamp: opFinishedMs,
-            syncCompleted: bm.syncTotal,
-            bulkCompleted: runningBulkTotal,
-            bulkOps,
-          });
-        }
-
-        const prisma = (await import("../db.server")).default;
-        await prisma.benchmark.update({
-          where: { id: bm.id },
-          data: {
-            bulkOperations: JSON.stringify(operations),
-            bulkDuration,
-            winner,
-            speedup: Math.round(speedup * 100) / 100,
-            timeline: JSON.stringify(timeline),
-          },
-        });
-      } catch (err) {
-        console.error(`[backfill] ${bm.id}:`, err);
-      }
-    }
-    return data({ ok: true });
-  }
 
   const benchmarkId = formData.get("benchmarkId");
   if (typeof benchmarkId !== "string") {
@@ -690,15 +584,6 @@ export default function BenchmarksPage() {
             })}
           </s-table-body>
         </s-table>
-      </s-section>
-
-      <s-section>
-        <Form method="post">
-          <input type="hidden" name="_action" value="backfill" />
-          <s-button variant="tertiary" type="submit" disabled={isDeleting || undefined}>
-            Backfill Shopify Timestamps
-          </s-button>
-        </Form>
       </s-section>
 
       <NukeSection currentNuke={currentNuke} recentNukes={recentNukes} />
