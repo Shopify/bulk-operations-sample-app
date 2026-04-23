@@ -19,6 +19,7 @@ import {
   prepareBulkQueryBenchmark,
   fetchProductsCount,
   extractProductIdsFromBulkResultUrl,
+  runBootSweep,
   type BenchmarkType,
 } from "../lib/benchmark.server";
 import {
@@ -48,6 +49,11 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   // OAuth refresh_token handling built in. This is the only correct
   // surface for long-running server work.
   const { session } = await authenticate.admin(request);
+
+  // Clear any `running` rows stranded from a previous process before
+  // the guard below consults the DB — otherwise a restart-orphaned row
+  // would falsely block the user from starting a new benchmark.
+  await runBootSweep();
 
   // Benchmarks are store-wide, not user-scoped. A single shop can only run
   // one benchmark at a time — even if two Shopifolk happen to visit the

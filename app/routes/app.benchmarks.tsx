@@ -4,6 +4,7 @@ import { useLoaderData, Form, useNavigation, useRevalidator } from "react-router
 import { data } from "react-router";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import { authenticate, adminForBackgroundTask } from "../shopify.server";
+import { runBootSweep } from "../lib/benchmark.server";
 import { listBenchmarks, deleteBenchmark, failBenchmark, getBenchmarkById } from "../lib/benchmark-db.server";
 import { getBenchmark } from "../lib/benchmark.server";
 import { runBenchmarkCleanup, getCurrentNukeRun, listNukeRuns } from "../lib/cleanup.server";
@@ -12,6 +13,10 @@ import { formatDuration } from "../components/BenchmarkResults";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   await authenticate.admin(request);
+  // Clear stale `running` rows left over from a previous process before
+  // we render the history table — otherwise an orphaned row would show
+  // up with a green "running" badge until someone happened to poll it.
+  await runBootSweep();
   const [benchmarks, currentNuke, recentNukes] = await Promise.all([
     listBenchmarks(),
     getCurrentNukeRun(),

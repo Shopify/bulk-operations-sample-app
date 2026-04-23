@@ -246,6 +246,46 @@ export async function failBenchmark(id: string, error?: string) {
 }
 
 /**
+ * Bulk-fail every row still marked `running` in the DB. Called once on
+ * process boot.
+ *
+ * Rationale: an in-memory `BenchmarkState` map on `globalThis` can't
+ * survive a process restart. If a benchmark was running when the server
+ * went down (deploy, crash, machine sleep, `shopify app dev` restart),
+ * its DB row is left stranded at `status: "running"` with no in-memory
+ * state to drive it forward. Previously we only noticed this lazily, on
+ * the next poll of that specific id — which for abandoned runs could
+ * be hours later. Now we detect it on the server's very first post-boot
+ * action and stamp the failure reason with the boot time so users see
+ * an accurate diagnosis the moment they open the app.
+ *
+ * Returns the list of ids we just failed so callers can log them.
+ */
+export async function failBenchmarksAtBoot(bootedAt: Date) {
+  const orphans = await prisma.benchmark.findMany({
+    where: { status: "running" },
+    select: { id: true, type: true, createdAt: true },
+  });
+  if (orphans.length === 0) return [];
+  const bootTs = bootedAt.toLocaleTimeString("en-US", {
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+  });
+  const reason =
+    `Benchmark was running when the server restarted at ${bootTs} — ` +
+    `in-memory state was lost and the run can't be resumed.`;
+  await prisma.benchmark.updateMany({
+    where: { status: "running" },
+    data: {
+      status: "failed",
+      bulkError: reason,
+    },
+  });
+  return orphans.map((o) => o.id);
+}
+
+/**
  * Cancel — mark as cancelled-by-user. Distinct from `failBenchmark` so the
  * history page can render a neutral badge (and the summary row "Canceled by
  * user" label) rather than a critical "Failed" one for something the user

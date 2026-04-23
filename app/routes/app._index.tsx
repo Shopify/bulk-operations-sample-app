@@ -4,6 +4,7 @@ import { data } from "react-router";
 import { authenticate } from "../shopify.server";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import { getRunningBenchmark } from "../lib/benchmark-db.server";
+import { runBootSweep } from "../lib/benchmark.server";
 import { getCurrentNukeRun } from "../lib/cleanup.server";
 
 /**
@@ -16,6 +17,12 @@ import { getCurrentNukeRun } from "../lib/cleanup.server";
  */
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   await authenticate.admin(request);
+
+  // Clear any rows still marked `running` from a previous process. Without
+  // this, a benchmark that was mid-flight when the server restarted would
+  // stay in `running` forever — blocking new runs (via the single-run
+  // guard) and showing a stale "resume" banner on this landing page.
+  await runBootSweep();
 
   try {
     const [running, activeNuke] = await Promise.all([

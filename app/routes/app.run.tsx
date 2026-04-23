@@ -6,6 +6,7 @@ import { useAppBridge } from "@shopify/app-bridge-react";
 import { authenticate } from "../shopify.server";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import { getRunningBenchmark } from "../lib/benchmark-db.server";
+import { runBootSweep } from "../lib/benchmark.server";
 import { getCurrentNukeRun } from "../lib/cleanup.server";
 import { readBenchmarkForPoll } from "./api.benchmark.poll";
 import { BenchmarkForm } from "../components/BenchmarkForm";
@@ -22,6 +23,11 @@ function normalizeType(value: string | null): BenchmarkType {
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   await authenticate.admin(request);
+
+  // Clear stale `running` rows from a previous process before the running-
+  // benchmark guard below consults the DB — otherwise a restart-orphaned
+  // row would falsely "resume" the user into a run that's already dead.
+  await runBootSweep();
 
   const url = new URL(request.url);
   const benchmarkType = normalizeType(url.searchParams.get("type"));

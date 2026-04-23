@@ -165,6 +165,8 @@ type AdminGraphQL = {
 
 declare global {
   var __benchmarks: Map<string, BenchmarkState> | undefined;
+  var __benchmarksProcessBootedAt: number | undefined;
+  var __benchmarksBootSweepPromise: Promise<void> | undefined;
 }
 
 function getStore(): Map<string, BenchmarkState> {
@@ -173,6 +175,65 @@ function getStore(): Map<string, BenchmarkState> {
   }
   return globalThis.__benchmarks;
 }
+
+/**
+ * Timestamp of when the current Node process booted. Used to distinguish
+ * between "this benchmark row was created after we booted, so its worker
+ * should be alive in our map" (= real orphan condition when it's missing)
+ * and "this row predates our boot, so of course we have no in-memory state
+ * for it" (= the server was restarted under it).
+ *
+ * Set once, on first import of this module, and preserved across Vite HMR
+ * module reloads via `globalThis` so we don't falsely "reboot" every time
+ * a source file changes in development.
+ */
+export function getProcessBootedAt(): number {
+  if (globalThis.__benchmarksProcessBootedAt === undefined) {
+    globalThis.__benchmarksProcessBootedAt = Date.now();
+  }
+  return globalThis.__benchmarksProcessBootedAt;
+}
+
+/**
+ * Kick off a one-time sweep at boot that fails every DB row still marked
+ * `running`. Those rows belong to benchmarks that were in flight when the
+ * previous process died — their in-memory state is gone, they can't be
+ * resumed, and leaving them in `running` forever pollutes the landing
+ * page + blocks new runs via our single-benchmark-at-a-time guard.
+ *
+ * Memoized on `globalThis` so HMR-triggered module re-evaluations don't
+ * re-run the sweep. Returns a promise so callers who care can await it
+ * (poll/list loaders do, to avoid returning stale data during the first
+ * second after boot).
+ */
+export function runBootSweep(): Promise<void> {
+  if (!globalThis.__benchmarksBootSweepPromise) {
+    const bootedAt = new Date(getProcessBootedAt());
+    globalThis.__benchmarksBootSweepPromise = (async () => {
+      try {
+        // Lazy-imported to keep this module free of a direct DB dependency
+        // at top level (avoids circular-import risk).
+        const { failBenchmarksAtBoot } = await import("./benchmark-db.server");
+        const orphanIds = await failBenchmarksAtBoot(bootedAt);
+        if (orphanIds.length > 0) {
+          console.warn(
+            `[benchmark] Boot sweep failed ${orphanIds.length} orphaned ` +
+              `running row(s) left over from a previous process: ` +
+              `${orphanIds.join(", ")}`,
+          );
+        }
+      } catch (err) {
+        // Swallow; we'd rather the app boot than crash on a startup write.
+        console.error("[benchmark] Boot sweep failed:", err);
+      }
+    })();
+  }
+  return globalThis.__benchmarksBootSweepPromise;
+}
+
+// Trigger the boot sweep on module load. Safe to run eagerly: it returns
+// immediately (doesn't block) and is memoized.
+runBootSweep();
 
 export function getBenchmark(id: string): BenchmarkState | undefined {
   return getStore().get(id);

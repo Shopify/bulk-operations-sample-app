@@ -1,7 +1,11 @@
 import type { LoaderFunctionArgs } from "react-router";
 import { data } from "react-router";
 import { authenticate } from "../shopify.server";
-import { getBenchmark } from "../lib/benchmark.server";
+import {
+  getBenchmark,
+  getProcessBootedAt,
+  runBootSweep,
+} from "../lib/benchmark.server";
 import { getBenchmarkById, failBenchmark } from "../lib/benchmark-db.server";
 
 /**
@@ -15,6 +19,12 @@ import { getBenchmarkById, failBenchmark } from "../lib/benchmark-db.server";
  * placeholder before real data lands.
  */
 export async function readBenchmarkForPoll(id: string) {
+  // Ensure the boot sweep has completed before we make any "running row
+  // with no in-memory state" judgment — otherwise a row that the sweep
+  // is about to fail could still briefly look "running" to us and we'd
+  // stamp it with a less precise error message.
+  await runBootSweep();
+
   const benchmark = getBenchmark(id);
 
   if (benchmark) {
@@ -36,13 +46,36 @@ export async function readBenchmarkForPoll(id: string) {
   const dbBenchmark = await getBenchmarkById(id);
   if (!dbBenchmark) return null;
 
-  // If DB says it's still "running" but in-memory state is gone → server
-  // restarted during the run. Mark as failed and return that shape.
+  // DB says "running" but we have no in-memory state. Two sub-cases we
+  // want to disambiguate for a clearer error message:
+  //
+  //  (a) The row was created BEFORE this process booted. The server
+  //      restarted under an in-flight run — most likely a deploy, crash,
+  //      or `shopify app dev` restart. The boot sweep above should have
+  //      already flipped this row to `failed` with an accurate timestamp,
+  //      so this branch is mostly a safety net.
+  //
+  //  (b) The row was created AFTER this process booted but its state is
+  //      somehow missing. That should be nearly impossible because
+  //      `createBenchmark` inserts into the in-memory map synchronously
+  //      before the DB insert, but it's still possible if `globalThis`
+  //      was cleared by something exotic. Report it differently so we
+  //      can see this case in the logs if it ever shows up.
   if (dbBenchmark.status === "running") {
-    await failBenchmark(
-      id,
-      "Benchmark interrupted — server restarted during execution",
-    );
+    const bootedAt = getProcessBootedAt();
+    const rowCreatedAt = new Date(dbBenchmark.createdAt).getTime();
+    const bootTs = new Date(bootedAt).toLocaleTimeString("en-US", {
+      hour: "numeric",
+      minute: "2-digit",
+      hour12: true,
+    });
+    const reason =
+      rowCreatedAt < bootedAt
+        ? `Benchmark was running when the server restarted at ${bootTs} — ` +
+          `in-memory state was lost and the run can't be resumed.`
+        : `Benchmark runner is missing from in-memory state. The process ` +
+          `may have crashed or the global state was cleared.`;
+    await failBenchmark(id, reason);
     return {
       id: dbBenchmark.id,
       type: dbBenchmark.type,
@@ -71,7 +104,7 @@ export async function readBenchmarkForPoll(id: string) {
         done: true,
         startedAt: 0,
         finishedAt: dbBenchmark.bulkDuration,
-        error: "Benchmark interrupted — server restarted during execution",
+        error: reason,
         operations: JSON.parse(dbBenchmark.bulkOperations || "[]"),
       },
       timeline: JSON.parse(dbBenchmark.timeline || "[]"),
