@@ -5,7 +5,7 @@ import { data } from "react-router";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import { authenticate, adminForBackgroundTask } from "../shopify.server";
 import { runBootSweep } from "../lib/benchmark.server";
-import { listBenchmarks, deleteBenchmark, failBenchmark, getBenchmarkById } from "../lib/benchmark-db.server";
+import { listBenchmarks, listBenchmarksFull, deleteBenchmark, failBenchmark, getBenchmarkById } from "../lib/benchmark-db.server";
 import { getBenchmark } from "../lib/benchmark.server";
 import { runBenchmarkCleanup, getCurrentNukeRun, listNukeRuns } from "../lib/cleanup.server";
 import { BULK_OPERATION_CANCEL } from "../lib/graphql/mutations";
@@ -33,7 +33,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   if (action === "backfill") {
     // Trigger backfill via the backfill API
     // We handle it inline here using the same admin client
-    const allBenchmarks = await listBenchmarks();
+    const allBenchmarks = await listBenchmarksFull();
     for (const bm of allBenchmarks) {
       if (bm.status === "running") continue;
       const operations = JSON.parse(bm.bulkOperations || "[]");

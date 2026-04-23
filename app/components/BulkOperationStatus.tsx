@@ -107,11 +107,28 @@ export function BulkOperationStatus() {
   }, [fetchStatus]);
 
   if (loading) {
+    // DIY CSS spinner — same pattern as NukeProgress + BenchmarkPreparing.
+    // The Polaris `<s-spinner>` web component occasionally freezes
+    // mid-animation when its host element re-renders (we poll every 5s),
+    // making it look like the app is stuck. An inline keyframe-driven
+    // <div> is immune to React-render interference.
     return (
       <s-section heading="Bulk Operations">
+        <style>{`
+          @keyframes bulk-status-spinner-rotate { to { transform: rotate(360deg); } }
+          .bulk-status-spinner {
+            width: 18px;
+            height: 18px;
+            border: 2px solid rgba(0, 0, 0, 0.15);
+            border-top-color: rgb(46, 46, 46);
+            border-radius: 50%;
+            animation: bulk-status-spinner-rotate 0.8s linear infinite;
+            flex-shrink: 0;
+          }
+        `}</style>
         <s-stack direction="inline" gap="base" align-items="center">
-          <s-spinner size="base" accessibility-label="Loading" />
-          <s-text>Checking bulk operation status...</s-text>
+          <div className="bulk-status-spinner" role="progressbar" aria-label="Loading bulk operation status" />
+          <s-text>Checking bulk operation status…</s-text>
         </s-stack>
       </s-section>
     );

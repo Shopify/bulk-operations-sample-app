@@ -5,7 +5,7 @@
 import type { ActionFunctionArgs } from "react-router";
 import { data } from "react-router";
 import { authenticate } from "../shopify.server";
-import { listBenchmarks } from "../lib/benchmark-db.server";
+import { listBenchmarksFull } from "../lib/benchmark-db.server";
 import { BULK_OPERATIONS_POLL } from "../lib/graphql/mutations";
 import prisma from "../db.server";
 
@@ -14,7 +14,7 @@ const TERMINAL_STATUSES = new Set(["COMPLETED", "FAILED", "CANCELED", "EXPIRED"]
 export const action = async ({ request }: ActionFunctionArgs) => {
   const { admin } = await authenticate.admin(request);
 
-  const benchmarks = await listBenchmarks();
+  const benchmarks = await listBenchmarksFull();
   const results: string[] = [];
 
   for (const benchmark of benchmarks) {

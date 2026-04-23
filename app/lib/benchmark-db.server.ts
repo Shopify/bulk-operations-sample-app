@@ -305,8 +305,53 @@ export async function cancelBenchmark(id: string, reason = "Canceled by user") {
 // Queries
 // ---------------------------------------------------------------------------
 
-/** List all benchmarks, newest first. */
+/**
+ * List all benchmarks, newest first, with only the columns the history
+ * table needs. The big JSON blobs (`timeline`, `bulkOperations`,
+ * `syncProductIds`, `bulkProductIds`) can each be hundreds of KB on
+ * million-product runs, and pulling them into memory + serializing
+ * across the wire for every page load makes the History page visibly
+ * laggy.
+ *
+ * Backfill flows that need the full JSON blobs should use
+ * `listBenchmarksFull()` instead; the detail page reads a single full
+ * row via `getBenchmarkById`.
+ */
 export async function listBenchmarks() {
+  return prisma.benchmark.findMany({
+    orderBy: { createdAt: "desc" },
+    select: {
+      id: true,
+      createdAt: true,
+      status: true,
+      type: true,
+      productCount: true,
+      variantsPerProduct: true,
+      queryPageSize: true,
+      winner: true,
+      speedup: true,
+      syncDuration: true,
+      syncCompleted: true,
+      syncTotal: true,
+      bulkDuration: true,
+      bulkCompleted: true,
+      bulkTotal: true,
+      bulkStatus: true,
+      bulkError: true,
+      autoCleanup: true,
+      cleanupStatus: true,
+      cleanupDeletedCount: true,
+      cleanupError: true,
+    },
+  });
+}
+
+/**
+ * Same as `listBenchmarks` but includes the heavy JSON blobs
+ * (`timeline`, `bulkOperations`, product id lists). Used by the backfill
+ * flows that need to reconstruct timelines / reparse per-op data.
+ */
+export async function listBenchmarksFull() {
   return prisma.benchmark.findMany({
     orderBy: { createdAt: "desc" },
   });
