@@ -306,12 +306,54 @@ export function createBenchmark(
 
   getStore().set(id, state);
 
-  // Auto-cleanup after 2 hours
-  setTimeout(() => {
-    getStore().delete(id);
-  }, 2 * 60 * 60 * 1000);
+  scheduleEviction(id);
 
   return state;
+}
+
+/**
+ * Self-rescheduling eviction for finished benchmarks.
+ *
+ * A long-running benchmark (large query pagination, multi-hour bulk op on
+ * a large store, etc.) must NEVER be evicted from the in-memory store
+ * while it's still working — losing its state while the DB row is still
+ * `running` causes the poll endpoint to fall into its "missing runner"
+ * branch and the UI flips to "Benchmark failed" even though the worker
+ * is alive and making progress.
+ *
+ * Instead of a fire-and-forget timer set at creation, we periodically
+ * check whether the benchmark has reached a terminal state (done,
+ * cancelled, saved). If so, we evict after a short grace window so the
+ * UI has time to settle on the completed view. If not, we reschedule
+ * and try again later. Memory stays bounded by "active runs + recently
+ * completed," never grows unbounded.
+ */
+const EVICTION_GRACE_MS = 30 * 60 * 1000; // 30 min after completion
+const EVICTION_CHECK_INTERVAL_MS = 15 * 60 * 1000; // re-check every 15 min while running
+
+function scheduleEviction(id: string): void {
+  const tick = () => {
+    const state = getStore().get(id);
+    if (!state) return; // already gone, nothing to do
+
+    const terminal =
+      (state.sync.done && state.bulk.done) || state.cancelled === true;
+
+    if (!terminal) {
+      // Still working — check again later.
+      setTimeout(tick, EVICTION_CHECK_INTERVAL_MS).unref?.();
+      return;
+    }
+
+    // Terminal. Give the UI a grace window to keep rendering the hot
+    // in-memory view, then evict. The DB has the full row by this point
+    // so the poll endpoint will fall through to the completed-DB path.
+    setTimeout(() => {
+      getStore().delete(id);
+    }, EVICTION_GRACE_MS).unref?.();
+  };
+
+  setTimeout(tick, EVICTION_CHECK_INTERVAL_MS).unref?.();
 }
 
 // ---------------------------------------------------------------------------
