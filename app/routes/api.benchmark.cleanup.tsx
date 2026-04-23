@@ -1,5 +1,5 @@
 /**
- * Trigger cleanup for a single benchmark. Fire-and-forget \u2014 the background
+ * Trigger cleanup for a single benchmark. Fire-and-forget — the background
  * job updates cleanup status on the Benchmark row, which the UI polls.
  */
 import type { ActionFunctionArgs } from "react-router";

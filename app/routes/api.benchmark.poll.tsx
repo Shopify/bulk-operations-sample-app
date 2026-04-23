@@ -76,6 +76,10 @@ export async function readBenchmarkForPoll(id: string) {
         : `Benchmark runner is missing from in-memory state. The process ` +
           `may have crashed or the global state was cleared.`;
     await failBenchmark(id, reason);
+    // See the success-path return below for the rationale behind
+    // `startedAt`/`finishedAt` being real epoch timestamps rather than
+    // (0, duration).
+    const failedStartedAtMs = new Date(dbBenchmark.createdAt).getTime();
     return {
       id: dbBenchmark.id,
       type: dbBenchmark.type,
@@ -85,14 +89,14 @@ export async function readBenchmarkForPoll(id: string) {
         variantsPerProduct: dbBenchmark.variantsPerProduct,
         queryPageSize: dbBenchmark.queryPageSize,
       },
-      startedAt: new Date(dbBenchmark.createdAt).getTime(),
+      startedAt: failedStartedAtMs,
       sync: {
         completed: dbBenchmark.syncCompleted,
         total: dbBenchmark.syncTotal,
         errors: dbBenchmark.syncErrors,
         done: true,
-        startedAt: 0,
-        finishedAt: dbBenchmark.syncDuration,
+        startedAt: failedStartedAtMs,
+        finishedAt: failedStartedAtMs + dbBenchmark.syncDuration,
         concurrency: dbBenchmark.syncAvgConcurrency,
         avgConcurrency: dbBenchmark.syncAvgConcurrency,
         throttles: dbBenchmark.syncThrottles,
@@ -102,8 +106,8 @@ export async function readBenchmarkForPoll(id: string) {
         total: dbBenchmark.bulkTotal,
         status: "FAILED",
         done: true,
-        startedAt: 0,
-        finishedAt: dbBenchmark.bulkDuration,
+        startedAt: failedStartedAtMs,
+        finishedAt: failedStartedAtMs + dbBenchmark.bulkDuration,
         error: reason,
         operations: JSON.parse(dbBenchmark.bulkOperations || "[]"),
       },
@@ -112,7 +116,13 @@ export async function readBenchmarkForPoll(id: string) {
     };
   }
 
-  // Completed or already failed — return DB data.
+  // Completed or already failed — return DB data. DB stores `*Duration`
+  // as wall-clock ms, not timestamps. Callers downstream (BenchmarkReplay
+  // in particular) need real epoch-millis on the `startedAt` /
+  // `finishedAt` fields so their relative math lines up with per-op
+  // `startedAt` / `finishedAt` (which ARE stored as real epoch
+  // timestamps inside `bulkOperations`). Anchor on `createdAt`.
+  const dbStartedAtMs = new Date(dbBenchmark.createdAt).getTime();
   return {
     id: dbBenchmark.id,
     type: dbBenchmark.type,
@@ -122,14 +132,14 @@ export async function readBenchmarkForPoll(id: string) {
       variantsPerProduct: dbBenchmark.variantsPerProduct,
       queryPageSize: dbBenchmark.queryPageSize,
     },
-    startedAt: new Date(dbBenchmark.createdAt).getTime(),
+    startedAt: dbStartedAtMs,
     sync: {
       completed: dbBenchmark.syncCompleted,
       total: dbBenchmark.syncTotal,
       errors: dbBenchmark.syncErrors,
       done: true,
-      startedAt: 0,
-      finishedAt: dbBenchmark.syncDuration,
+      startedAt: dbStartedAtMs,
+      finishedAt: dbStartedAtMs + dbBenchmark.syncDuration,
       concurrency: dbBenchmark.syncAvgConcurrency,
       avgConcurrency: dbBenchmark.syncAvgConcurrency,
       throttles: dbBenchmark.syncThrottles,
@@ -139,8 +149,8 @@ export async function readBenchmarkForPoll(id: string) {
       total: dbBenchmark.bulkTotal,
       status: dbBenchmark.bulkStatus,
       done: true,
-      startedAt: 0,
-      finishedAt: dbBenchmark.bulkDuration,
+      startedAt: dbStartedAtMs,
+      finishedAt: dbStartedAtMs + dbBenchmark.bulkDuration,
       error: dbBenchmark.bulkError || undefined,
       operations: JSON.parse(dbBenchmark.bulkOperations || "[]"),
     },

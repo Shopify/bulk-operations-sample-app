@@ -30,6 +30,15 @@ interface ProgressBarProps {
    * nested objects too.
    */
   unitLabel?: string;
+  /**
+   * Disable the CSS width transition. During live polling a 300ms ease
+   * smooths between 2s-apart updates; during replay React is pushing
+   * frame-by-frame (60fps) and the lagging transition hides the motion
+   * — the bar only catches up to real values when updates stop at the
+   * end. Pass `true` from replay mode to get truly frame-accurate
+   * motion.
+   */
+  disableTransition?: boolean;
 }
 
 export function ProgressBar({
@@ -48,6 +57,7 @@ export function ProgressBar({
   restoreRate,
   avgCost,
   unitLabel = "products",
+  disableTransition = false,
 }: ProgressBarProps) {
   const percent = total > 0 ? Math.min(100, (completed / total) * 100) : 0;
   const elapsed = ((finishedAt || Date.now()) - startedAt) / 1000;
@@ -112,7 +122,7 @@ export function ProgressBar({
             width: `${percent}%`,
             backgroundColor: color,
             borderRadius: "4px",
-            transition: "width 0.3s ease",
+            transition: disableTransition ? "none" : "width 0.3s ease",
           }}
         />
       </div>

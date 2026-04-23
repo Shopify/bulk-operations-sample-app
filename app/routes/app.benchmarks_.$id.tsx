@@ -32,7 +32,15 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
   const bulkOperations = JSON.parse(benchmark.bulkOperations || "[]");
   const timeline = JSON.parse(benchmark.timeline || "[]");
 
-  // Transform to BenchmarkResultsData shape
+  // Transform to BenchmarkResultsData shape.
+  //
+  // The DB stores `*Duration` as wall-clock ms, not timestamps. Callers
+  // downstream (BenchmarkReplay in particular) need real epoch-millis
+  // on `startedAt` / `finishedAt` so their relative math lines up with
+  // per-op `startedAt` / `finishedAt` (which ARE stored as real epoch
+  // timestamps inside `bulkOperations`). Anchor everything on
+  // `createdAt` and add the duration for the finish times.
+  const startedAtMs = new Date(benchmark.createdAt).getTime();
   const resultsData: BenchmarkResultsData = {
     type: (benchmark.type === "queries" ? "queries" : "mutations"),
     config: {
@@ -40,14 +48,14 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
       variantsPerProduct: benchmark.variantsPerProduct,
       queryPageSize: benchmark.queryPageSize,
     },
-    startedAt: new Date(benchmark.createdAt).getTime(),
+    startedAt: startedAtMs,
     sync: {
       completed: benchmark.syncCompleted,
       total: benchmark.syncTotal,
       errors: benchmark.syncErrors,
       done: true,
-      startedAt: 0,
-      finishedAt: benchmark.syncDuration,
+      startedAt: startedAtMs,
+      finishedAt: startedAtMs + benchmark.syncDuration,
       concurrency: benchmark.syncAvgConcurrency,
       avgConcurrency: benchmark.syncAvgConcurrency,
       throttles: benchmark.syncThrottles,
@@ -57,8 +65,8 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
       total: benchmark.bulkTotal,
       status: benchmark.bulkStatus,
       done: true,
-      startedAt: 0,
-      finishedAt: benchmark.bulkDuration,
+      startedAt: startedAtMs,
+      finishedAt: startedAtMs + benchmark.bulkDuration,
       error: benchmark.bulkError || undefined,
       operations: bulkOperations,
     },

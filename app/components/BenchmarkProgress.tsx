@@ -59,6 +59,15 @@ interface BenchmarkProgressProps {
   isCanceling?: boolean;
   onRefresh?: () => void;
   isRefreshing?: boolean;
+  /**
+   * Disable the 300ms width transitions on every progress bar. The
+   * transitions are great during live polling (2s updates, smooth ease
+   * between them) but during replay the component gets 60fps updates
+   * and the transition continually restarts — the bar lags further and
+   * further behind reality until updates stop at the end, at which
+   * point it catches up in one big slide. Pass `true` from replay mode.
+   */
+  disableTransitions?: boolean;
 }
 
 
@@ -89,7 +98,13 @@ function categorizeOp(status: string): OpCategory {
   return "active";
 }
 
-function BulkSegmentedProgress({ data }: { data: BenchmarkData }) {
+function BulkSegmentedProgress({
+  data,
+  disableTransitions = false,
+}: {
+  data: BenchmarkData;
+  disableTransitions?: boolean;
+}) {
   const { bulk } = data;
   const elapsed = ((bulk.finishedAt || Date.now()) - bulk.startedAt) / 1000;
   const rate = elapsed > 0 ? bulk.completed / elapsed : 0;
@@ -142,7 +157,7 @@ function BulkSegmentedProgress({ data }: { data: BenchmarkData }) {
             height: "100%",
             width: `${bulk.total > 0 ? Math.min(100, (bulk.completed / bulk.total) * 100) : 0}%`,
             backgroundColor: "#4CAF50",
-            transition: "width 0.3s ease",
+            transition: disableTransitions ? "none" : "width 0.3s ease",
           }}
         />
       </div>
@@ -186,7 +201,7 @@ function BulkSegmentedProgress({ data }: { data: BenchmarkData }) {
                       height: "100%",
                       width: `${pct}%`,
                       backgroundColor: color,
-                      transition: "width 0.3s ease",
+                      transition: disableTransitions ? "none" : "width 0.3s ease",
                     }} />
                   </div>
                   <s-text color="subdued">{op.status.toLowerCase()}</s-text>
@@ -314,7 +329,7 @@ function BulkSegmentedProgress({ data }: { data: BenchmarkData }) {
   );
 }
 
-export function BenchmarkProgress({ data, onCancel, isCanceling, onRefresh, isRefreshing }: BenchmarkProgressProps) {
+export function BenchmarkProgress({ data, onCancel, isCanceling, onRefresh, isRefreshing, disableTransitions = false }: BenchmarkProgressProps) {
   const elapsed = ((data.done ? Math.max(
     data.sync.finishedAt || 0,
     data.bulk.finishedAt || 0,
@@ -359,9 +374,10 @@ export function BenchmarkProgress({ data, onCancel, isCanceling, onRefresh, isRe
             restoreRate={data.sync.restoreRate}
             avgCost={data.sync.avgCost}
             unitLabel={unitLabel}
+            disableTransition={disableTransitions}
           />
           {data.bulk.operations.length > 1 ? (
-            <BulkSegmentedProgress data={data} />
+            <BulkSegmentedProgress data={data} disableTransitions={disableTransitions} />
           ) : (
             <ProgressBar
               label="Bulk API"
@@ -374,6 +390,7 @@ export function BenchmarkProgress({ data, onCancel, isCanceling, onRefresh, isRe
               status={data.bulk.status}
               errors={data.bulk.error ? 1 : 0}
               unitLabel={unitLabel}
+              disableTransition={disableTransitions}
             />
           )}
         </div>
