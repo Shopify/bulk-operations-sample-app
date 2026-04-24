@@ -264,10 +264,20 @@ function NukeSection({
   recentNukes: any[];
 }) {
   const revalidator = useRevalidator();
+  const navigation = useNavigation();
   const [isStarting, setIsStarting] = useState(false);
   const [isCancelling, setIsCancelling] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Per-row loading flag: matches a specific Delete submission against
+  // the currently in-flight navigation so only the clicked row's
+  // button shows the loading spinner, not all of them.
+  const deletingNukeId =
+    navigation.state === "submitting" &&
+    navigation.formData?.get("_action") === "deleteNuke"
+      ? (navigation.formData.get("nukeRunId") as string | null)
+      : null;
 
   const isActive =
     currentNuke &&
@@ -432,6 +442,9 @@ function NukeSection({
                               tone="critical"
                               type="submit"
                               icon="delete"
+                              {...(deletingNukeId === n.id
+                                ? { loading: true, disabled: true }
+                                : {})}
                             >
                               Delete
                             </s-button>
@@ -457,6 +470,22 @@ export default function BenchmarksPage() {
   const navigation = useNavigation();
   const revalidator = useRevalidator();
   const isDeleting = navigation.state === "submitting";
+
+  // Per-row loading flags. `useNavigation()` exposes `formData` during a
+  // submission; we match on the hidden `_action` + `benchmarkId` fields
+  // so only the clicked row's button shows its loading spinner. All other
+  // rows keep their `disabled` state (via `isDeleting`) to prevent
+  // double-submits across the page, but don't spin.
+  const submittingAction =
+    navigation.state === "submitting"
+      ? (navigation.formData?.get("_action") as string | null)
+      : null;
+  const submittingBenchmarkId =
+    navigation.state === "submitting"
+      ? (navigation.formData?.get("benchmarkId") as string | null)
+      : null;
+  const isRowBusy = (rowId: string, forAction: string) =>
+    submittingBenchmarkId === rowId && submittingAction === forAction;
 
   // Revalidate every 3s while any benchmark has an active cleanup so the
   // badges update without the user refreshing.
@@ -586,6 +615,7 @@ export default function BenchmarksPage() {
                           type="submit"
                           icon="stop-circle"
                           disabled={isDeleting || undefined}
+                          {...(isRowBusy(b.id, "cancel") ? { loading: true } : {})}
                         >
                           Cancel
                         </s-button>
@@ -601,6 +631,7 @@ export default function BenchmarksPage() {
                               type="submit"
                               icon="eraser"
                               disabled={isDeleting || undefined}
+                              {...(isRowBusy(b.id, "cleanup") ? { loading: true } : {})}
                             >
                               Clean up
                             </s-button>
@@ -615,6 +646,7 @@ export default function BenchmarksPage() {
                             type="submit"
                             icon="delete"
                             disabled={isDeleting || undefined}
+                            {...(isRowBusy(b.id, "delete") ? { loading: true } : {})}
                           >
                             Delete
                           </s-button>
