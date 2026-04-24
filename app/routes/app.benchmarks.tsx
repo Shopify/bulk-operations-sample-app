@@ -7,7 +7,7 @@ import { authenticate, adminForBackgroundTask } from "../shopify.server";
 import { runBootSweep } from "../lib/benchmark.server";
 import { listBenchmarks, deleteBenchmark, failBenchmark, getBenchmarkById } from "../lib/benchmark-db.server";
 import { getBenchmark } from "../lib/benchmark.server";
-import { runBenchmarkCleanup, getCurrentNukeRun, listNukeRuns } from "../lib/cleanup.server";
+import { runBenchmarkCleanup, getCurrentNukeRun, listNukeRuns, deleteNukeRun } from "../lib/cleanup.server";
 import { BULK_OPERATION_CANCEL } from "../lib/graphql/mutations";
 import { formatDuration } from "../components/BenchmarkResults";
 
@@ -29,6 +29,24 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   const { admin, session } = await authenticate.admin(request);
   const formData = await request.formData();
   const action = formData.get("_action");
+
+  // Nuke-run row deletion — separate id field to avoid colliding with
+  // benchmarkId and to make the action endpoint explicit.
+  if (action === "deleteNuke") {
+    const nukeRunId = formData.get("nukeRunId");
+    if (typeof nukeRunId !== "string") {
+      return data({ error: "Missing nukeRunId" }, { status: 400 });
+    }
+    try {
+      await deleteNukeRun(nukeRunId);
+      return data({ ok: true });
+    } catch (err) {
+      return data(
+        { error: err instanceof Error ? err.message : String(err) },
+        { status: 409 },
+      );
+    }
+  }
 
   const benchmarkId = formData.get("benchmarkId");
   if (typeof benchmarkId !== "string") {
@@ -375,30 +393,56 @@ function NukeSection({
                 <s-table-header list-slot="labeled">Status</s-table-header>
                 <s-table-header list-slot="labeled">Found</s-table-header>
                 <s-table-header list-slot="labeled">Deleted</s-table-header>
+                <s-table-header>Actions</s-table-header>
               </s-table-header-row>
               <s-table-body>
-                {recentNukes.map((n) => (
-                  <s-table-row key={n.id}>
-                    <s-table-cell>{formatDate(n.createdAt)}</s-table-cell>
-                    <s-table-cell>
-                      <s-badge
-                        tone={(
-                          n.status === "completed"
-                            ? "success"
-                            : n.status === "failed"
-                              ? "critical"
-                              : n.status === "cancelled"
-                                ? "neutral"
-                                : "info"
-                        ) as any}
-                      >
-                        {n.status === "cancelled" ? "Canceled" : n.status}
-                      </s-badge>
-                    </s-table-cell>
-                    <s-table-cell>{n.productCount.toLocaleString()}</s-table-cell>
-                    <s-table-cell>{n.deletedCount.toLocaleString()}</s-table-cell>
-                  </s-table-row>
-                ))}
+                {recentNukes.map((n) => {
+                  const isTerminal = [
+                    "completed",
+                    "failed",
+                    "cancelled",
+                  ].includes(n.status);
+                  return (
+                    <s-table-row key={n.id}>
+                      <s-table-cell>{formatDate(n.createdAt)}</s-table-cell>
+                      <s-table-cell>
+                        <s-badge
+                          tone={(
+                            n.status === "completed"
+                              ? "success"
+                              : n.status === "failed"
+                                ? "critical"
+                                : n.status === "cancelled"
+                                  ? "neutral"
+                                  : "info"
+                          ) as any}
+                        >
+                          {n.status === "cancelled" ? "Canceled" : n.status}
+                        </s-badge>
+                      </s-table-cell>
+                      <s-table-cell>{n.productCount.toLocaleString()}</s-table-cell>
+                      <s-table-cell>{n.deletedCount.toLocaleString()}</s-table-cell>
+                      <s-table-cell>
+                        {isTerminal ? (
+                          <Form method="post">
+                            <input type="hidden" name="_action" value="deleteNuke" />
+                            <input type="hidden" name="nukeRunId" value={n.id} />
+                            <s-button
+                              variant="secondary"
+                              tone="critical"
+                              type="submit"
+                              icon="delete"
+                            >
+                              Delete
+                            </s-button>
+                          </Form>
+                        ) : (
+                          <s-text color="subdued">—</s-text>
+                        )}
+                      </s-table-cell>
+                    </s-table-row>
+                  );
+                })}
               </s-table-body>
             </s-table>
           </s-stack>

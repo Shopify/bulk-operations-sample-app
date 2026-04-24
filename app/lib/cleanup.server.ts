@@ -501,6 +501,25 @@ export async function cancelNukeRun(
   });
 }
 
+/**
+ * Delete a nuke run row by id. Refuses to delete active runs (any
+ * non-terminal status); the user must cancel first and let it settle
+ * into `cancelled` before cleanup.
+ */
+export async function deleteNukeRun(id: string): Promise<void> {
+  const row = await prisma.nukeRun.findUnique({
+    where: { id },
+    select: { status: true },
+  });
+  if (!row) return; // already gone, idempotent
+  if (["pending", "querying", "deleting", "cancelling"].includes(row.status)) {
+    throw new Error(
+      `Cannot delete nuke run ${id} while it is ${row.status}. Cancel it first.`,
+    );
+  }
+  await prisma.nukeRun.delete({ where: { id } });
+}
+
 export async function listNukeRuns(limit = 20) {
   return prisma.nukeRun.findMany({
     orderBy: { createdAt: "desc" },
