@@ -1,0 +1,334 @@
+/**
+ * GraphQL mutations and queries for the benchmark app.
+ *
+ * Two forms of productCreate exist:
+ * - PRODUCT_CREATE: tagged template for admin.graphql() in the sync path
+ * - PRODUCT_CREATE_BULK_MUTATION: plain string for bulkOperationRunMutation's mutation param
+ */
+
+/**
+ * Sync path: paginate through every product with the full field selection.
+ * Mirrors the mutation input shape so we're measuring an apples-to-apples
+ * "export every product we just created" workload: title, descriptionHtml,
+ * SEO, tags, options, metafields, and every variant with its pricing data.
+ *
+ * Note: these are written as flat, pre-indented template strings (no
+ * interpolation of nested fragments) so the code blocks we display in the
+ * benchmark-form preview render cleanly. Previously we had a shared
+ * `PRODUCT_QUERY_FIELDS` constant interpolated via `${...}`, but that mixed
+ * indentation levels and made the rendered block look jagged.
+ */
+export const PRODUCTS_PAGINATED_QUERY = `#graphql
+  query paginatedProducts($first: Int!, $after: String) {
+    products(first: $first, after: $after) {
+      edges {
+        cursor
+        node {
+          id
+          handle
+          title
+          descriptionHtml
+          vendor
+          productType
+          tags
+          status
+          createdAt
+          updatedAt
+          onlineStoreUrl
+          seo { title description }
+          options { id name position values }
+          metafields(first: 20) { edges { node { namespace key type value } } }
+          variants(first: 100) {
+            edges {
+              node {
+                id
+                title
+                sku
+                barcode
+                price
+                compareAtPrice
+                position
+                availableForSale
+                inventoryQuantity
+                selectedOptions { name value }
+              }
+            }
+          }
+          media(first: 10) {
+            edges {
+              node {
+                id
+                mediaContentType
+              }
+            }
+          }
+        }
+      }
+      pageInfo { hasNextPage endCursor }
+    }
+  }
+`;
+
+/**
+ * Bulk query equivalent of {@link PRODUCTS_PAGINATED_QUERY}. Passed as the
+ * `query` argument to `bulkOperationRunQuery`. Bulk queries don't support
+ * pagination args — Shopify walks the whole connection server-side, so we
+ * drop `first`/`after`. Nested connections are emitted as separate JSONL
+ * lines with `__parentId`.
+ */
+export const PRODUCTS_BULK_QUERY = `{
+  products {
+    edges {
+      node {
+        id
+        handle
+        title
+        descriptionHtml
+        vendor
+        productType
+        tags
+        status
+        createdAt
+        updatedAt
+        onlineStoreUrl
+        seo { title description }
+        options { id name position values }
+        metafields(first: 20) { edges { node { namespace key type value } } }
+        variants(first: 100) {
+          edges {
+            node {
+              id
+              title
+              sku
+              barcode
+              price
+              compareAtPrice
+              position
+              availableForSale
+              inventoryQuantity
+              selectedOptions { name value }
+            }
+          }
+        }
+        media(first: 10) {
+          edges {
+            node {
+              id
+              mediaContentType
+            }
+          }
+        }
+      }
+    }
+  }
+}`;
+
+/**
+ * Lightweight count query used to seed the sync pagination runner with a
+ * total so the UI can render a real progress bar.
+ *
+ * `productsCount` on QueryRoot caps its response at 10,000 by default
+ * (Shopify's `count` API throws an error if more matches exist than the
+ * limit allows). Passing `limit: null` opts into an uncapped count so very
+ * large stores don't silently report 10,000. Trade-off: null-limit count is
+ * slower on the server because it has to fully resolve instead of short-
+ * circuiting at 10k. For the benchmark seed that's fine — we're going to
+ * paginate every product anyway, so waiting a second or two to get an
+ * accurate total is worth it.
+ */
+export const PRODUCTS_COUNT_QUERY = `#graphql
+  query productsCount {
+    productsCount(limit: null) { count }
+  }
+`;
+
+/** Sync path: create a single product via admin.graphql() */
+export const PRODUCT_CREATE = `#graphql
+  mutation productCreate($product: ProductCreateInput!) {
+    productCreate(product: $product) {
+      product {
+        id
+        title
+      }
+      userErrors {
+        field
+        message
+      }
+    }
+  }
+`;
+
+/** Bulk path: mutation string passed to bulkOperationRunMutation */
+export const PRODUCT_CREATE_BULK_MUTATION = `mutation productCreate($input: ProductCreateInput!) {
+  productCreate(product: $input) {
+    product {
+      id
+      title
+    }
+    userErrors {
+      field
+      message
+    }
+  }
+}`;
+
+/** Reserve a staged upload URL for JSONL */
+export const STAGED_UPLOADS_CREATE = `#graphql
+  mutation stagedUploadsCreate($input: [StagedUploadInput!]!) {
+    stagedUploadsCreate(input: $input) {
+      stagedTargets {
+        url
+        resourceUrl
+        parameters {
+          name
+          value
+        }
+      }
+      userErrors {
+        field
+        message
+      }
+    }
+  }
+`;
+
+/** Start a bulk mutation operation */
+export const BULK_OPERATION_RUN_MUTATION = `#graphql
+  mutation bulkOperationRunMutation($mutation: String!, $stagedUploadPath: String!) {
+    bulkOperationRunMutation(mutation: $mutation, stagedUploadPath: $stagedUploadPath) {
+      bulkOperation {
+        id
+        status
+      }
+      userErrors {
+        field
+        message
+      }
+    }
+  }
+`;
+
+/** Poll a bulk operation by ID (single) */
+export const BULK_OPERATION_POLL = `#graphql
+  query bulkOperationPoll($id: ID!) {
+    node(id: $id) {
+      ... on BulkOperation {
+        id
+        status
+        errorCode
+        objectCount
+        rootObjectCount
+        fileSize
+        url
+        createdAt
+        completedAt
+      }
+    }
+  }
+`;
+
+/** Poll multiple bulk operations by IDs in a single query */
+export const BULK_OPERATIONS_POLL = `#graphql
+  query bulkOperationsPoll($ids: String!) {
+    bulkOperations(first: 10, query: $ids) {
+      nodes {
+        id
+        status
+        errorCode
+        objectCount
+        rootObjectCount
+        fileSize
+        url
+        createdAt
+        completedAt
+      }
+    }
+  }
+`;
+
+/** Check for any currently running bulk mutation operation */
+export const CURRENT_BULK_OPERATION = `#graphql
+  query currentBulkOperation {
+    currentBulkOperation(type: MUTATION) {
+      id
+      status
+      errorCode
+      objectCount
+      fileSize
+      url
+      createdAt
+      completedAt
+    }
+  }
+`;
+
+/**
+ * List recent bulk operations — both mutations and queries.
+ *
+ * We deliberately don't filter by `operation_type` here: the bulk ops page
+ * shows everything, and the benchmark/cleanup flows use this list to cancel
+ * any non-terminal ops before starting their own (both kinds can conflict
+ * with a new run since Shopify caps concurrent ops per shop+app).
+ */
+export const BULK_OPERATIONS_LIST = `#graphql
+  query bulkOperationsList {
+    bulkOperations(first: 250, sortKey: CREATED_AT, reverse: true) {
+      nodes {
+        id
+        status
+        type
+        objectCount
+        rootObjectCount
+        createdAt
+        completedAt
+        errorCode
+        fileSize
+        url
+        partialDataUrl
+      }
+    }
+  }
+`;
+
+/** Bulk mutation for deleting products (used by cleanup + nuke). */
+export const PRODUCT_DELETE_BULK_MUTATION = `mutation productDelete($input: ProductDeleteInput!) {
+  productDelete(input: $input) {
+    deletedProductId
+    userErrors {
+      field
+      message
+    }
+  }
+}`;
+
+/** Start a bulk QUERY operation (used to list all products for the nuke option) */
+export const BULK_OPERATION_RUN_QUERY = `#graphql
+  mutation bulkOperationRunQuery($query: String!) {
+    bulkOperationRunQuery(query: $query) {
+      bulkOperation {
+        id
+        status
+      }
+      userErrors {
+        field
+        message
+      }
+    }
+  }
+`;
+
+/** Cancel a running bulk operation */
+export const BULK_OPERATION_CANCEL = `#graphql
+  mutation bulkOperationCancel($id: ID!) {
+    bulkOperationCancel(id: $id) {
+      bulkOperation {
+        id
+        status
+      }
+      userErrors {
+        field
+        message
+      }
+    }
+  }
+`;

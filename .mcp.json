@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "shopify-dev-mcp": {
+      "type": "stdio",
+      "command": "pnpm",
+      "args": ["dlx", "@shopify/dev-mcp@latest"]
+    }
+  }
+}
