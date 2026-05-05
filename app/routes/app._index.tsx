@@ -48,8 +48,7 @@ function BenchmarkCard({
   tone,
   badge,
   heading,
-  description,
-  bullets,
+  tagline,
   ctaHref,
   ctaLabel,
   disabled,
@@ -60,8 +59,7 @@ function BenchmarkCard({
   tone: "info" | "success";
   badge: string;
   heading: string;
-  description: string;
-  bullets: string[];
+  tagline: string;
   ctaHref: string;
   ctaLabel: string;
   /** When true, the primary CTA is greyed out and doesn't link anywhere. */
@@ -79,14 +77,7 @@ function BenchmarkCard({
           <s-badge tone={tone}>{badge}</s-badge>
           <s-heading>{heading}</s-heading>
         </s-stack>
-        <s-paragraph>{description}</s-paragraph>
-        <s-stack direction="block" gap="small-100">
-          {bullets.map((b, i) => (
-            <s-text key={i} color="subdued">
-              • {b}
-            </s-text>
-          ))}
-        </s-stack>
+        <s-paragraph>{tagline}</s-paragraph>
         <s-stack direction="inline" gap="base" align-items="center">
           {disabled ? (
             <s-button variant="primary" disabled>
@@ -172,43 +163,27 @@ export default function Landing() {
         </s-banner>
       )}
 
-      <s-section heading="Compare Shopify's two high-volume APIs, head-to-head">
-        <s-paragraph>
-          The Admin GraphQL API gives you two ways to move a lot of data at
-          once: hammer it with <s-text type="strong">parallel requests</s-text>{" "}
-          against the standard rate limit, or hand off the whole job to{" "}
-          <s-text type="strong">Bulk Operations</s-text> and let Shopify chew
-          through it server-side. Both have trade-offs.
-        </s-paragraph>
-        <s-paragraph>
-          This app runs both approaches against your real store, side by side,
-          with live progress and per-request telemetry — so you can see
-          exactly when each wins, how rate limits shape the sync path, and
-          how bulk scales (or doesn't) with payload size.
-        </s-paragraph>
+      <s-section>
+        <s-stack direction="block" gap="small-100">
+          <s-heading>Sync vs. Bulk, on your store.</s-heading>
+          <s-paragraph>
+            See which Admin GraphQL approach moves your data faster — parallel
+            requests against the rate limit, or a single Bulk Operation. Pick
+            a benchmark to start.
+          </s-paragraph>
+        </s-stack>
       </s-section>
 
-      <s-section heading="Pick a benchmark">
+      <s-section>
         <div style={{ display: "flex", gap: "16px", flexWrap: "wrap" }}>
           <div style={{ flex: "1 1 380px", minWidth: "340px" }}>
             <BenchmarkCard
               tone="info"
               badge="Write"
               heading="Bulk Mutations"
-              description={
-                "Race productCreate against itself: parallel sync calls vs. a bulk mutation " +
-                "from a staged JSONL upload. We generate realistic products — full descriptions, " +
-                "SEO, tags, metafields, and up to 100 variants each — and time how long each path " +
-                "takes to land them in the store."
-              }
-              bullets={[
-                "Scales to 500,000+ products with automatic 100 MB file chunking",
-                "Runs up to 5 concurrent bulk ops; queues the rest automatically",
-                "Sync path uses adaptive concurrency against the 1,000-point burst bucket",
-                "Auto-cleanup option: deletes every product created when the run ends",
-              ]}
+              tagline="Create products at scale. Race parallel productCreate calls against a single bulk mutation."
               ctaHref="/app/run?type=mutations"
-              ctaLabel="Run Mutation Benchmark"
+              ctaLabel="Run mutation benchmark"
               disabled={mutationDisabled}
               disabledReason={mutationDisabledReason}
               resumeHref={mutationResumeHref}
@@ -220,20 +195,9 @@ export default function Landing() {
               tone="success"
               badge="Read"
               heading="Bulk Queries"
-              description={
-                "Export every product in your store with the full field selection — description, " +
-                "SEO, tags, variants, metafields, media. Sync paginates through the products " +
-                "connection; bulk hands Shopify a single query and streams the JSONL. Which " +
-                "finishes first depends on how rich your catalog is."
-              }
-              bullets={[
-                "Paginated query uses the same rich fields as the bulk export",
-                "Rate controller aims at full point budget per second, not request count",
-                "Bulk query streams JSONL to a URL; we measure time to first byte + download",
-                "No data is written back to the store — purely a read workload",
-              ]}
+              tagline="Export your full catalog. Compare paginated reads against a streamed bulk export."
               ctaHref="/app/run?type=queries"
-              ctaLabel="Run Query Benchmark"
+              ctaLabel="Run query benchmark"
               disabled={queryDisabled}
               disabledReason={queryDisabledReason}
               resumeHref={queryResumeHref}
@@ -243,31 +207,14 @@ export default function Landing() {
         </div>
       </s-section>
 
-      <s-section heading="What you'll see">
-        <s-stack direction="block" gap="base">
-          <s-paragraph>
-            <s-text type="strong">Live progress</s-text> for both paths —
-            objects/sec, points/sec, per-operation breakdown. A segmented
-            progress bar shows how each of the bulk operations is moving, and a
-            timeline chart overlays sync vs. bulk over the run.
-          </s-paragraph>
-          <s-paragraph>
-            <s-text type="strong">Rate-limit telemetry</s-text> — we show the
-            adaptive concurrency, observed query cost, and how much of the
-            refill bucket we're actually using. Useful for tuning your own
-            integrations that hit the same limits.
-          </s-paragraph>
-          <s-paragraph>
-            <s-text type="strong">History</s-text> — every run is persisted, so
-            you can compare how a 25-variant catalog exports differently from
-            a 100-variant catalog, or how sync scales as total product count
-            grows.
-          </s-paragraph>
-          <div style={{ marginTop: "8px" }}>
-            <s-button variant="tertiary" href="/app/benchmarks">
-              View benchmark history
-            </s-button>
-          </div>
+      <s-section>
+        <s-stack direction="inline" gap="base" align-items="center">
+          <s-text color="subdued">
+            Already run some benchmarks?
+          </s-text>
+          <s-button variant="tertiary" href="/app/benchmarks">
+            View history
+          </s-button>
         </s-stack>
       </s-section>
     </s-page>

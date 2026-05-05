@@ -2,8 +2,10 @@ import { useState, useCallback, useMemo, lazy, Suspense } from "react";
 import {
   MAX_BULK_OPS,
   BULK_FULL_PARALLELISM_THRESHOLD,
+  BULK_MAX_BYTES_PER_CHUNK,
   VARIANTS_PER_PRODUCT_CHOICES,
   recommendedOperationsCount,
+  planBenchmarkChunks,
 } from "../lib/product-generator";
 import {
   BULK_OPERATION_RUN_MUTATION,
@@ -41,7 +43,50 @@ interface BenchmarkFormProps {
   disabled?: boolean;
 }
 
-const QUERY_PAGE_SIZE_CHOICES = [50, 100, 150, 200, 250] as const;
+/**
+ * Sync-path page size for the query benchmark. Always Shopify's max (250)
+ * — the goal of the benchmark is sync-vs-bulk, not "sync at handicapped
+ * page sizes", so we don't expose this as a knob.
+ */
+const SYNC_QUERY_PAGE_SIZE = 250;
+
+/** Shopify's hard staged-upload size cap for `bulkOperationRunMutation`. */
+const SHOPIFY_BULK_FILE_LIMIT_BYTES = 100 * 1024 * 1024;
+
+/**
+ * Compact byte formatter for the plan preview — keeps stat tiles short:
+ * formatBytes(2_000_000_000) -> "1.86 GB".
+ */
+function formatBytes(bytes: number): string {
+  if (bytes >= 1024 * 1024 * 1024)
+    return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
+  if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(0)} MB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${bytes} B`;
+}
+
+/**
+ * One stat tile in the bulk operation plan preview — label, big value,
+ * optional small hint stacked vertically. Plain CSS rather than nested
+ * `s-stack`s because we want a consistent compact grid alignment.
+ */
+function PlanStat({
+  label,
+  value,
+  hint,
+}: {
+  label: string;
+  value: string;
+  hint?: string;
+}) {
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
+      <s-text color="subdued">{label}</s-text>
+      <s-text type="strong">{value}</s-text>
+      {hint && <s-text color="subdued">{hint}</s-text>}
+    </div>
+  );
+}
 
 /**
  * Placeholder shown while prism-react-renderer downloads. Roughly the
@@ -163,8 +208,6 @@ export function BenchmarkForm({
   const [operationsOverride, setOperationsOverride] = useState<number | null>(null);
   const [autoCleanup, setAutoCleanup] = useState(false);
 
-  // Query-specific state
-  const [queryPageSize, setQueryPageSize] = useState<number>(250);
 
   const recommendedOps = useMemo(
     () => recommendedOperationsCount(productCount),
@@ -182,12 +225,32 @@ export function BenchmarkForm({
   const perOp = Math.ceil(productCount / effectiveOps);
   const recommendedPerOp = Math.ceil(productCount / recommendedOps);
 
+  // Real plan the server will execute. For large runs, the file-size cap
+  // forces more chunks than `effectiveOps` (e.g. 500k products against the
+  // 95 MB packing target produces ~20 chunks regardless of the slider).
+  // We render this plan in the preview box so the user isn't surprised when
+  // they see 20 ops on the progress page after picking "5".
+  const plan = useMemo(
+    () => planBenchmarkChunks(productCount, variantsPerProduct, effectiveOps),
+    [productCount, variantsPerProduct, effectiveOps],
+  );
+  const totalOps = plan.chunks.length;
+  const concurrentOps = Math.min(MAX_BULK_OPS, totalOps);
+  const queuedOps = Math.max(0, totalOps - MAX_BULK_OPS);
+  const avgPerOpBytes = totalOps > 0 ? plan.estimatedTotalBytes / totalOps : 0;
+  const avgPerOpProducts =
+    totalOps > 0 ? Math.ceil(productCount / totalOps) : 0;
+  // "File-size split": the file-size cap forced more ops than the user (or
+  // recommendation) would have picked. Worth flagging because otherwise
+  // the slider can look like it has no effect.
+  const fileSizeDriven = totalOps > effectiveOps;
+
   const handleRun = useCallback(() => {
     if (isQuery) {
       // Query benchmarks don't use productCount / variants / bulk-op sharding.
-      // We pass zero placeholders where the server doesn't need them, and
-      // thread the page size through the extras bag.
-      onSubmit(0, 0, 1, false, { queryPageSize });
+      // We pass zero placeholders where the server doesn't need them; the
+      // server defaults page size to 250 when no override is sent.
+      onSubmit(0, 0, 1, false);
     } else {
       onSubmit(productCount, variantsPerProduct, effectiveOps, autoCleanup);
     }
@@ -198,7 +261,6 @@ export function BenchmarkForm({
     variantsPerProduct,
     effectiveOps,
     autoCleanup,
-    queryPageSize,
   ]);
 
   /**
@@ -244,36 +306,10 @@ export function BenchmarkForm({
             metafields, and media — so the comparison is apples-to-apples.
           </s-paragraph>
 
-          <s-stack direction="inline" gap="base" align-items="end">
-            <div style={{ flex: 1, minWidth: "200px" }}>
-              <s-select
-                label="Page size (sync path)"
-                name="queryPageSize"
-                value={String(queryPageSize)}
-                details={
-                  queryPageSize === 250
-                    ? "Shopify's maximum — fewest round-trips"
-                    : "Smaller pages = lower cost per query, more round-trips"
-                }
-                onInput={(e: any) => {
-                  const val = parseInt(e.target?.value, 10);
-                  if (!isNaN(val)) setQueryPageSize(val);
-                }}
-              >
-                {QUERY_PAGE_SIZE_CHOICES.map((n) => (
-                  <s-option key={n} value={String(n)}>
-                    {n} products / page
-                  </s-option>
-                ))}
-              </s-select>
-            </div>
-          </s-stack>
-
-          {/* Primary action lives in the Configuration section so it's
-              directly under the inputs — not buried at the bottom of the
-              How-It-Works + GraphQL preview block, which on large stores
-              can push it far below the fold. */}
-          <div style={{ marginTop: "24px" }}>
+          {/* No knobs to expose here — the bulk path has no useful tuning,
+              and we always run sync at Shopify's max page size (250) so we
+              don't artificially slow it down. */}
+          <div style={{ marginTop: "8px" }}>
             <s-button
               variant="primary"
               onClick={handleRun}
@@ -291,9 +327,8 @@ export function BenchmarkForm({
               <s-stack direction="inline" gap="base" align-items="center">
                 <s-badge tone="info">Sync API</s-badge>
                 <s-text>
-                  Paginates through the <code>products</code> connection
-                  <code> {queryPageSize}</code> at a time with the full field
-                  selection. The rate controller measures{" "}
+                  Paginates through the <code>products</code> connection with
+                  the full field selection. The rate controller measures{" "}
                   <code>actualQueryCost</code> from each response and adapts
                   concurrency to aim for the full point budget per second —
                   not a fixed requests-per-second cap, since every page has a
@@ -339,7 +374,7 @@ export function BenchmarkForm({
                       language: "json",
                       caption: <>Paging parameters for each page of the export.</>,
                       code: JSON.stringify(
-                        { first: queryPageSize, after: null },
+                        { first: SYNC_QUERY_PAGE_SIZE, after: null },
                         null,
                         2,
                       ),
@@ -452,6 +487,83 @@ export function BenchmarkForm({
           </div>
         </s-stack>
 
+        {/* Bulk operation plan — derived from inputs + slider, always visible.
+            This is the source of truth for what will actually happen on the
+            server: the slider below influences this plan but doesn't always
+            win (the file-size cap can force more ops). */}
+        <s-box padding="base" background="subdued" border-radius="base">
+          <s-stack direction="block" gap="base">
+            <s-stack direction="inline" gap="small-200" align-items="center">
+              <s-text type="strong">Bulk operation plan</s-text>
+              {fileSizeDriven && (
+                <s-badge tone="info">File-size split</s-badge>
+              )}
+            </s-stack>
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns:
+                  "repeat(auto-fit, minmax(140px, 1fr))",
+                gap: "16px",
+              }}
+            >
+              <PlanStat
+                label="Total payload"
+                value={formatBytes(plan.estimatedTotalBytes)}
+                hint={`${productCount.toLocaleString()} products × ~${formatBytes(
+                  plan.estimatedTotalBytes / Math.max(1, productCount),
+                )}/line`}
+              />
+              <PlanStat
+                label="Bulk operations"
+                value={`${totalOps}`}
+                hint={
+                  totalOps === 1
+                    ? "runs alone"
+                    : queuedOps > 0
+                      ? `${concurrentOps} run in parallel, ${queuedOps} queue`
+                      : `all ${totalOps} run in parallel`
+                }
+              />
+              <PlanStat
+                label="Per operation"
+                value={`~${avgPerOpProducts.toLocaleString()} products`}
+                hint={`~${formatBytes(avgPerOpBytes)} JSONL`}
+              />
+            </div>
+            <s-text color="subdued">
+              Each file is packed as full as possible up to{" "}
+              <s-text type="strong">
+                {formatBytes(BULK_MAX_BYTES_PER_CHUNK)}
+              </s-text>
+              {" "}— a small safety margin under Shopify's hard{" "}
+              {formatBytes(SHOPIFY_BULK_FILE_LIMIT_BYTES)} per-operation
+              cap.
+              {totalOps > 1 && (
+                <>
+                  {" "}Splitting into {totalOps} files keeps every upload
+                  under the cap while letting Shopify run up to{" "}
+                  {MAX_BULK_OPS} of them in parallel.
+                </>
+              )}
+              {queuedOps > 0 && (
+                <>
+                  {" "}The first {concurrentOps} start immediately;
+                  the remaining {queuedOps} are generated and uploaded
+                  automatically as earlier ops finish.
+                </>
+              )}
+              {fileSizeDriven && queuedOps === 0 && (
+                <>
+                  {" "}Your selected {effectiveOps} op
+                  {effectiveOps === 1 ? "" : "s"} would have exceeded the
+                  per-file cap, so the planner bumped it up to {totalOps}.
+                </>
+              )}
+            </s-text>
+          </s-stack>
+        </s-box>
+
         <s-box padding="base" background="subdued" border-radius="base">
           <s-stack direction="block" gap="base">
             <s-stack direction="inline" gap="base" align-items="center">
@@ -563,8 +675,17 @@ export function BenchmarkForm({
                 <s-text>
                   Uploads a JSONL file, then runs <code>bulkOperationRunMutation</code>.
                   Bypasses rate limits — Shopify processes the entire batch server-side.
-                  This run will use <s-text type="strong">{effectiveOps} concurrent operation{effectiveOps === 1 ? "" : "s"}</s-text>
-                  {" "}of ~{perOp.toLocaleString()} products each.
+                  This run will fire{" "}
+                  <s-text type="strong">
+                    {totalOps} bulk operation{totalOps === 1 ? "" : "s"}
+                  </s-text>
+                  {" "}of ~{avgPerOpProducts.toLocaleString()} products each
+                  {queuedOps > 0
+                    ? ` (${concurrentOps} in parallel, ${queuedOps} queued)`
+                    : totalOps > 1
+                      ? " (all in parallel)"
+                      : ""}
+                  . See the plan preview above for the exact split.
                 </s-text>
               </s-stack>
             </s-stack>

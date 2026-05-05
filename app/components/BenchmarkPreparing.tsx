@@ -30,7 +30,7 @@ function formatBytes(bytes: number): string {
 /**
  * Pre-race loader shown while we generate + upload JSONL chunks for the bulk
  * path. For very large benchmarks (500k products = ~1.5GB of JSONL split
- * across ~18 files), prep can take tens of seconds — without this, the UI
+ * across ~18 files), prep can take tens of seconds - without this, the UI
  * would just look frozen.
  */
 export function BenchmarkPreparing({
@@ -39,7 +39,7 @@ export function BenchmarkPreparing({
   preparation,
   initializing = false,
 }: BenchmarkPreparingProps) {
-  // Local clock so the "Elapsed" line keeps updating even between polls —
+  // Local clock so the "Elapsed" line keeps updating even between polls -
   // gives a second signal that the process is alive.
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -81,11 +81,12 @@ export function BenchmarkPreparing({
           Generating and uploading JSONL files for{" "}
           <s-text type="strong">{productCount.toLocaleString()} products</s-text>{" "}
           ({variantsPerProduct} variant{variantsPerProduct === 1 ? "" : "s"} each).
-          Large benchmarks are split into multiple bulk operations to stay
-          under Shopify's 100 MB per-operation cap.
+          Large benchmarks are split into multiple bulk operations — each
+          file targets ~95 MB to stay safely under Shopify's 100 MB
+          per-operation cap.
         </s-paragraph>
 
-        {/* Inline spinner — matches the nuke page so we never depend on the
+        {/* Inline spinner - matches the nuke page so we never depend on the
             Polaris s-spinner web component, which occasionally freezes mid
             animation. */}
         <style>{`
@@ -177,7 +178,7 @@ export function BenchmarkPreparing({
             </div>
             <s-text color="subdued">
               Extra chunks will be generated and uploaded automatically as the
-              first five operations complete — no need to wait for everything up front.
+              first five operations complete - no need to wait for everything up front.
             </s-text>
           </div>
         )}

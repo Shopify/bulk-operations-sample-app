@@ -344,11 +344,9 @@ export function BenchmarkProgress({ data, onCancel, isCanceling, onRefresh, isRe
         <s-paragraph>
           {isQuery ? (
             <>
-              Exporting every product in the store. Sync paginates{" "}
-              <s-text type="strong">
-                {data.config.queryPageSize ?? 250}
-              </s-text>{" "}
-              products at a time; bulk runs a single server-side query.
+              Exporting every product in the store. Sync paginates through
+              the <code>products</code> connection; bulk runs a single
+              server-side query.
             </>
           ) : (
             <>

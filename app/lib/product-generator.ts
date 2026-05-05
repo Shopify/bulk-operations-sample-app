@@ -536,17 +536,34 @@ export const MAX_BULK_OPS = 5;
 
 /**
  * Shopify's hard limit on staged-upload size for `bulkOperationRunMutation`
- * input files is 100 MB. We target a bit lower to leave headroom for
- * encoding overhead and size variance between products.
+ * input files is 100 MB. We target a bit lower to leave headroom for any
+ * encoding-overhead drift between our per-line estimate and the real JSONL.
+ *
+ * 5 MB of headroom is plenty given that {@link MAX_BYTES_PER_PRODUCT} is
+ * already a measured upper bound (not an average) — see that constant's
+ * docs. Picking a tighter cap here lets large runs pack the same data into
+ * fewer chunks and avoids the surprising "my data fits in 5 × 100 MB but I
+ * got 6 chunks" UX from when this was 90 MB.
  */
-export const BULK_MAX_BYTES_PER_CHUNK = 90 * 1024 * 1024; // 90 MB
+export const BULK_MAX_BYTES_PER_CHUNK = 95 * 1024 * 1024; // 95 MB
 
 /**
- * Conservative upper bound on the serialized JSONL-line size for a single
- * `productCreate` input. Measured empirically at ~3.4 KB/line for a product
- * with 100 variants + all metafields. 4 KB gives plenty of headroom.
+ * Upper bound on the serialized JSONL-line size for a single `productCreate`
+ * input — used by the chunk planner as the per-product byte estimate.
+ *
+ * Measured empirically across variant counts (1, 5, 10, 25, 50, 100):
+ * average ~3.0 KB, max observed 3441 bytes. Variant count barely matters
+ * because `productCreate` only carries `productOptions` (option values) —
+ * Shopify generates the actual variants. We round the observed max up to
+ * 3.6 KB for ~7% headroom against drift in the generator (longer
+ * descriptions, extra tags, new metafields).
+ *
+ * KEEP THIS A REAL UPPER BOUND. The planner uses it to ensure no chunk
+ * exceeds {@link BULK_MAX_BYTES_PER_CHUNK} after serialization. If you
+ * inflate it past true worst-case, large runs will create extra chunks
+ * they don't need.
  */
-export const MAX_BYTES_PER_PRODUCT = 4 * 1024; // 4 KB
+export const MAX_BYTES_PER_PRODUCT = 3686; // 3.6 KB
 
 /** Max products that will safely fit in a single {@link BULK_MAX_BYTES_PER_CHUNK} chunk. */
 export const MAX_PRODUCTS_PER_CHUNK = Math.floor(
