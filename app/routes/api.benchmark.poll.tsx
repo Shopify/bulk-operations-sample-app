@@ -35,6 +35,10 @@ export async function readBenchmarkForPoll(id: string) {
       type: benchmark.type,
       status: done ? "completed" : "running",
       config: benchmark.config,
+      // Per-run cleanup tag stamped on every product. Surfaced in the UI
+      // so the user can see the safety net and (if needed) look up
+      // products in the admin via `tag:<productTag>`.
+      productTag: benchmark.productTag || undefined,
       startedAt: benchmark.startedAt,
       sync: benchmark.sync,
       bulk: { ...bulkCore, preparation, queuedChunks },
@@ -89,6 +93,7 @@ export async function readBenchmarkForPoll(id: string) {
         variantsPerProduct: dbBenchmark.variantsPerProduct,
         queryPageSize: dbBenchmark.queryPageSize,
       },
+      productTag: dbBenchmark.productTag || undefined,
       startedAt: failedStartedAtMs,
       sync: {
         completed: dbBenchmark.syncCompleted,
@@ -132,6 +137,7 @@ export async function readBenchmarkForPoll(id: string) {
       variantsPerProduct: dbBenchmark.variantsPerProduct,
       queryPageSize: dbBenchmark.queryPageSize,
     },
+    productTag: dbBenchmark.productTag || undefined,
     startedAt: dbStartedAtMs,
     sync: {
       completed: dbBenchmark.syncCompleted,

@@ -20,6 +20,13 @@ interface BulkSubOp {
 interface BenchmarkData {
   config: { productCount: number; variantsPerProduct: number; queryPageSize?: number };
   type?: "mutations" | "queries";
+  /**
+   * Per-run cleanup tag (e.g. `benchmark-abc12345`) stamped on every
+   * product the benchmark creates. Surfaced in the UI so users can see
+   * the safety net and look up products in the admin via this tag.
+   * Only set for mutation benchmarks (queries don't write).
+   */
+  productTag?: string;
   startedAt: number;
   sync: {
     completed: number;
@@ -352,6 +359,13 @@ export function BenchmarkProgress({ data, onCancel, isCanceling, onRefresh, isRe
             <>
               Creating <s-text type="strong">{data.config.productCount} products</s-text> with{" "}
               {data.config.variantsPerProduct} variant(s) each. Both methods running simultaneously.
+              {data.productTag && (
+                <>
+                  {" "}Every product is tagged{" "}
+                  <s-badge>{data.productTag}</s-badge> so cleanup can find
+                  them all even if you cancel.
+                </>
+              )}
             </>
           )}
         </s-paragraph>

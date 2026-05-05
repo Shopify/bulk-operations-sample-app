@@ -340,28 +340,17 @@ async function cancelActiveBulkOps(admin: AdminGraphQL): Promise<void> {
 // ---------------------------------------------------------------------------
 
 /**
- * Resolve the product IDs to delete for a benchmark.
+ * Run a bulk query for `tag:<tag>` and return every matching product GID.
  *
- * Strategy:
- *   1. Union of syncProductIds + bulkProductIds (primary).
- *   2. If both empty, fall back to a bulk query for `tag:<productTag>`.
+ * The benchmark generator stamps every product it creates (sync AND bulk)
+ * with the run-specific tag in `productTag`, so this query is the
+ * authoritative index of "products this benchmark made" — it doesn't rely
+ * on any IDs we may or may not have captured during the run.
  */
-async function resolveBenchmarkProductIds(
+async function queryProductIdsByTag(
   admin: AdminGraphQL,
-  benchmarkId: string,
+  tag: string,
 ): Promise<string[]> {
-  const bm = await prisma.benchmark.findUnique({ where: { id: benchmarkId } });
-  if (!bm) throw new Error(`Benchmark ${benchmarkId} not found`);
-
-  const sync = JSON.parse(bm.syncProductIds || "[]") as string[];
-  const bulk = JSON.parse(bm.bulkProductIds || "[]") as string[];
-  const combined = Array.from(new Set([...sync, ...bulk])).filter(Boolean);
-  if (combined.length > 0) return combined;
-
-  const tag = bm.productTag;
-  if (!tag) return [];
-
-  console.log(`[cleanup ${benchmarkId}] No captured IDs — falling back to tag query: ${tag}`);
   await cancelActiveBulkOps(admin);
   const query = `
     {
@@ -387,6 +376,78 @@ async function resolveBenchmarkProductIds(
   }
   if (!finalNode.url) return [];
   return extractProductIdsFromQueryResult(finalNode.url);
+}
+
+/**
+ * Resolve the product IDs to delete for a benchmark.
+ *
+ * The benchmark generator tags every created product with `productTag`
+ * (a per-run tag like `benchmark-abc12345`). That tag is the authoritative
+ * index of what the run created — captured IDs (`syncProductIds`,
+ * `bulkProductIds`) are at best a subset:
+ *
+ *  - The sync path captures every successful response inline, so its list
+ *    is complete iff the run completed.
+ *  - The bulk path only captures IDs by reading Shopify's result JSONL,
+ *    which is only written when an op reaches `COMPLETED`. Cancelled,
+ *    failed, or in-flight ops won't have ANY captured ids even though they
+ *    may have created thousands of products server-side.
+ *
+ * So:
+ *   1. If the benchmark ran to completion AND we have captured IDs,
+ *      use them (fast path — skips an extra bulk query roundtrip).
+ *   2. Otherwise (cancelled, failed, or no captured IDs at all), run the
+ *      tag query and union with whatever we did capture. The tag query is
+ *      authoritative; the union with captured IDs is a belt-and-suspenders
+ *      safety net in case the bulk-query result is delayed/partial.
+ *   3. If somehow there's no tag (very old pre-tagging benchmark), fall
+ *      back to whatever we captured and log loudly — there's no way to
+ *      cover orphans for those.
+ */
+async function resolveBenchmarkProductIds(
+  admin: AdminGraphQL,
+  benchmarkId: string,
+): Promise<string[]> {
+  const bm = await prisma.benchmark.findUnique({ where: { id: benchmarkId } });
+  if (!bm) throw new Error(`Benchmark ${benchmarkId} not found`);
+
+  const sync = JSON.parse(bm.syncProductIds || "[]") as string[];
+  const bulk = JSON.parse(bm.bulkProductIds || "[]") as string[];
+  const captured = Array.from(new Set([...sync, ...bulk])).filter(Boolean);
+  const tag = bm.productTag;
+  const ranToCompletion = bm.status === "completed";
+
+  if (ranToCompletion && captured.length > 0) {
+    console.log(
+      `[cleanup ${benchmarkId}] Using ${captured.length} captured IDs ` +
+        `(status=completed, fast path)`,
+    );
+    return captured;
+  }
+
+  if (!tag) {
+    // Old benchmarks that pre-date per-run tagging. Best effort with
+    // captured IDs only — likely to orphan products from cancelled bulk
+    // ops, but there's no other index we can use.
+    console.warn(
+      `[cleanup ${benchmarkId}] status=${bm.status} but no productTag set ` +
+        `— using ${captured.length} captured IDs only (may leave orphans)`,
+    );
+    return captured;
+  }
+
+  console.log(
+    `[cleanup ${benchmarkId}] status=${bm.status} — running tag query for ` +
+      `"${tag}" (will union with ${captured.length} captured IDs)`,
+  );
+  const tagIds = await queryProductIdsByTag(admin, tag);
+  const unioned = Array.from(new Set([...captured, ...tagIds]));
+  console.log(
+    `[cleanup ${benchmarkId}] Resolved ${unioned.length} product IDs ` +
+      `(${tagIds.length} from tag, ${captured.length} captured, ` +
+      `${unioned.length - tagIds.length} captured-only beyond tag query)`,
+  );
+  return unioned;
 }
 
 export async function runBenchmarkCleanup(
