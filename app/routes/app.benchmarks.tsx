@@ -105,16 +105,43 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   return data({ ok: true });
 };
 
-function formatDate(date: string | Date): string {
+/**
+ * Two-part date formatter — returns the date and time as separate strings
+ * so the table can stack them on two lines instead of letting the browser
+ * wrap a long single-line label across three lines ("May 5," / "2026," /
+ * "2:09 PM"). The year is dropped when it matches the current year, since
+ * 99% of rows are recent.
+ */
+function formatDateParts(date: string | Date): { date: string; time: string } {
   const d = typeof date === "string" ? new Date(date) : date;
-  return d.toLocaleDateString("en-US", {
+  const isCurrentYear = d.getFullYear() === new Date().getFullYear();
+  const dateStr = d.toLocaleDateString("en-US", {
     month: "short",
     day: "numeric",
-    year: "numeric",
+    ...(isCurrentYear ? {} : { year: "numeric" }),
+  });
+  const timeStr = d.toLocaleTimeString("en-US", {
     hour: "numeric",
     minute: "2-digit",
     hour12: true,
   });
+  return { date: dateStr, time: timeStr };
+}
+
+/** Single-line variant kept for the small Recent-nuke-runs table. */
+function formatDate(date: string | Date): string {
+  const { date: d, time } = formatDateParts(date);
+  return `${d} · ${time}`;
+}
+
+/**
+ * Capitalize a benchmark / nuke status for display. Maps the British
+ * "cancelled" used in the DB to American "Canceled" for UI consistency
+ * with Shopify's bulk-op terminology.
+ */
+function formatStatus(status: string): string {
+  if (status === "cancelled" || status === "canceled") return "Canceled";
+  return status.charAt(0).toUpperCase() + status.slice(1);
 }
 
 function CleanupBadge({ status }: { status: string }) {
@@ -427,7 +454,7 @@ function NukeSection({
                                   : "info"
                           ) as any}
                         >
-                          {n.status === "cancelled" ? "Canceled" : n.status}
+                          {formatStatus(n.status)}
                         </s-badge>
                       </s-table-cell>
                       <s-table-cell>{n.productCount.toLocaleString()}</s-table-cell>
@@ -552,9 +579,23 @@ export default function BenchmarksPage() {
               return (
               <s-table-row key={b.id}>
                 <s-table-cell>
-                  <s-link href={b.status === "running" ? runningHref : `/app/benchmarks/${b.id}`}>
-                    {formatDate(b.createdAt)}
-                  </s-link>
+                  {(() => {
+                    const { date, time } = formatDateParts(b.createdAt);
+                    const href =
+                      b.status === "running"
+                        ? runningHref
+                        : `/app/benchmarks/${b.id}`;
+                    return (
+                      // Block stack so the date and time render on two lines
+                      // — keeps the column narrow without three-line wrap on
+                      // "Month Day, YYYY, h:mm AM/PM". Only the date is the
+                      // clickable target; the time is a subdued caption.
+                      <s-stack direction="block" gap="small-100">
+                        <s-link href={href}>{date}</s-link>
+                        <s-text color="subdued">{time}</s-text>
+                      </s-stack>
+                    );
+                  })()}
                 </s-table-cell>
                 <s-table-cell>
                   <s-badge tone={(isQuery ? "success" : "info") as any}>
@@ -572,11 +613,15 @@ export default function BenchmarksPage() {
                             ? "neutral"
                             : "critical"
                     ) as any}
+                    // Add an alert icon to failed badges so they pop out
+                    // of the table at a glance — the critical tone alone
+                    // (light pink) gets lost between the other statuses.
+                    icon={b.status === "failed" ? "alert-triangle" : undefined}
                   >
-                    {b.status === "cancelled" ? "Canceled" : b.status}
+                    {formatStatus(b.status)}
                   </s-badge>
                 </s-table-cell>
-                <s-table-cell>{b.productCount}</s-table-cell>
+                <s-table-cell>{b.productCount.toLocaleString()}</s-table-cell>
                 <s-table-cell>{isQuery ? "—" : b.variantsPerProduct}</s-table-cell>
                 <s-table-cell>
                   {b.status === "completed"
@@ -598,7 +643,21 @@ export default function BenchmarksPage() {
                         </s-text>
                       )}
                       {b.cleanupStatus === "failed" && b.cleanupError && (
-                        <s-text color="subdued">{b.cleanupError.slice(0, 60)}</s-text>
+                        // Full error in `title` so the user can hover to read
+                        // the long form; in the cell we show a tight
+                        // single-line preview to keep the column narrow.
+                        <span
+                          title={b.cleanupError}
+                          style={{
+                            display: "-webkit-box",
+                            WebkitLineClamp: 2,
+                            WebkitBoxOrient: "vertical",
+                            overflow: "hidden",
+                            maxWidth: "180px",
+                          }}
+                        >
+                          <s-text color="subdued">{b.cleanupError}</s-text>
+                        </span>
                       )}
                     </s-stack>
                   )}
