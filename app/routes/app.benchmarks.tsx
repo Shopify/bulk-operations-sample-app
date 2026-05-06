@@ -547,14 +547,9 @@ export default function BenchmarksPage() {
     <s-page heading="Benchmark History">
       <s-section>
         <s-paragraph>
-          Every benchmark run is saved here. The{" "}
-          <s-text type="strong">Test data</s-text> column tracks whether the
-          products created by a <s-text type="strong">mutation</s-text> run
-          have been cleaned up (query runs don't write data, so there's
-          nothing to clean). Use <s-text type="strong">Clean up</s-text> to
-          bulk-delete the products a run created, or{" "}
-          <s-text type="strong">Delete</s-text> to remove the history row
-          itself.
+          Every benchmark run is saved here. <s-text type="strong">Clean up</s-text>{" "}
+          bulk-deletes the products a run created;{" "}
+          <s-text type="strong">Delete</s-text> removes the history row itself.
         </s-paragraph>
         <s-table variant="auto">
           <s-table-header-row>
@@ -563,10 +558,7 @@ export default function BenchmarksPage() {
             <s-table-header list-slot="labeled">Status</s-table-header>
             <s-table-header list-slot="labeled">Products</s-table-header>
             <s-table-header list-slot="labeled">Variants</s-table-header>
-            <s-table-header list-slot="labeled">Winner</s-table-header>
-            <s-table-header list-slot="labeled">Speedup</s-table-header>
-            <s-table-header list-slot="labeled">Sync Time</s-table-header>
-            <s-table-header list-slot="labeled">Bulk Time</s-table-header>
+            <s-table-header list-slot="labeled">Result</s-table-header>
             <s-table-header list-slot="labeled">Test data</s-table-header>
             <s-table-header>Actions</s-table-header>
           </s-table-header-row>
@@ -587,13 +579,16 @@ export default function BenchmarksPage() {
                         : `/app/benchmarks/${b.id}`;
                     return (
                       // Block stack so the date and time render on two lines
-                      // — keeps the column narrow without three-line wrap on
-                      // "Month Day, YYYY, h:mm AM/PM". Only the date is the
-                      // clickable target; the time is a subdued caption.
-                      <s-stack direction="block" gap="small-100">
-                        <s-link href={href}>{date}</s-link>
-                        <s-text color="subdued">{time}</s-text>
-                      </s-stack>
+                      // — keeps the column narrow without a three-line wrap
+                      // of "Month Day, YYYY, h:mm AM/PM". `whiteSpace: nowrap`
+                      // on each child stops the auto-fit table from breaking
+                      // "May 5" into two lines mid-content when squeezed.
+                      <div style={{ whiteSpace: "nowrap" }}>
+                        <s-stack direction="block" gap="small-100">
+                          <s-link href={href}>{date}</s-link>
+                          <s-text color="subdued">{time}</s-text>
+                        </s-stack>
+                      </div>
                     );
                   })()}
                 </s-table-cell>
@@ -624,13 +619,42 @@ export default function BenchmarksPage() {
                 <s-table-cell>{b.productCount.toLocaleString()}</s-table-cell>
                 <s-table-cell>{isQuery ? "—" : b.variantsPerProduct}</s-table-cell>
                 <s-table-cell>
-                  {b.status === "completed"
-                    ? b.winner === "bulk" ? "Bulk Operations" : b.winner === "sync" ? "Sync API" : "—"
-                    : "—"}
+                  {/* Combined Result cell: winner badge + speedup on the
+                      first line, raw sync/bulk durations on the second.
+                      Replaces the old four-column Winner/Speedup/Sync
+                      Time/Bulk Time block, which on failed rows showed
+                      four "—" cells of dead weight. */}
+                  {b.status === "completed" ? (
+                    <div style={{ whiteSpace: "nowrap" }}>
+                      <s-stack direction="block" gap="small-100">
+                        <s-stack
+                          direction="inline"
+                          gap="small-200"
+                          align-items="center"
+                        >
+                          <s-text type="strong">
+                            {b.winner === "bulk"
+                              ? "Bulk wins"
+                              : b.winner === "sync"
+                                ? "Sync wins"
+                                : "Tie"}
+                          </s-text>
+                          <s-badge
+                            tone={(b.winner === "bulk" ? "success" : "info") as any}
+                          >
+                            {b.speedup.toFixed(1)}x
+                          </s-badge>
+                        </s-stack>
+                        <s-text color="subdued">
+                          {formatDuration(b.bulkDuration)} bulk ·{" "}
+                          {formatDuration(b.syncDuration)} sync
+                        </s-text>
+                      </s-stack>
+                    </div>
+                  ) : (
+                    <s-text color="subdued">—</s-text>
+                  )}
                 </s-table-cell>
-                <s-table-cell>{b.status === "completed" ? `${b.speedup.toFixed(1)}x` : "—"}</s-table-cell>
-                <s-table-cell>{b.status === "completed" ? formatDuration(b.syncDuration) : "—"}</s-table-cell>
-                <s-table-cell>{b.status === "completed" ? formatDuration(b.bulkDuration) : "—"}</s-table-cell>
                 <s-table-cell>
                   {isQuery ? (
                     <s-text color="subdued">No data written</s-text>
