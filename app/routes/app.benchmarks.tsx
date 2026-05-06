@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { LoaderFunctionArgs, ActionFunctionArgs, HeadersFunction } from "react-router";
 import { useLoaderData, Form, useNavigation, useRevalidator } from "react-router";
 import { data } from "react-router";
@@ -286,9 +286,12 @@ function NukeProgress({ currentNuke }: { currentNuke: any }) {
 function NukeSection({
   currentNuke,
   recentNukes,
+  guardSubmit,
 }: {
   currentNuke: any;
   recentNukes: any[];
+  /** Page-level synchronous double-submit guard. See BenchmarksPage. */
+  guardSubmit: (e: React.FormEvent<HTMLFormElement>) => void;
 }) {
   const revalidator = useRevalidator();
   const navigation = useNavigation();
@@ -461,7 +464,7 @@ function NukeSection({
                       <s-table-cell>{n.deletedCount.toLocaleString()}</s-table-cell>
                       <s-table-cell>
                         {isTerminal ? (
-                          <Form method="post">
+                          <Form method="post" onSubmit={guardSubmit}>
                             <input type="hidden" name="_action" value="deleteNuke" />
                             <input type="hidden" name="nukeRunId" value={n.id} />
                             <s-button
@@ -497,6 +500,26 @@ export default function BenchmarksPage() {
   const navigation = useNavigation();
   const revalidator = useRevalidator();
   const isDeleting = navigation.state === "submitting";
+
+  // Synchronous double-submit guard. `disabled={isDeleting}` only applies
+  // AFTER React Router updates `navigation.state`, which lags the click
+  // event by one or more render frames. A fast double-click submits twice
+  // in that window and the second request hits a row that no longer
+  // exists — Prisma throws `P2025` and the user sees an Application Error.
+  // This ref is flipped synchronously inside `onSubmit`, so the second
+  // submit is intercepted by `event.preventDefault()` before it leaves
+  // the form. Reset whenever navigation settles back to idle.
+  const submittingRef = useRef(false);
+  useEffect(() => {
+    if (navigation.state === "idle") submittingRef.current = false;
+  }, [navigation.state]);
+  const guardSubmit = (e: React.FormEvent<HTMLFormElement>) => {
+    if (submittingRef.current) {
+      e.preventDefault();
+      return;
+    }
+    submittingRef.current = true;
+  };
 
   // Per-row loading flags. `useNavigation()` exposes `formData` during a
   // submission; we match on the hidden `_action` + `benchmarkId` fields
@@ -538,7 +561,11 @@ export default function BenchmarksPage() {
             </s-button>
           </s-empty-state>
         </s-section>
-        <NukeSection currentNuke={currentNuke} recentNukes={recentNukes} />
+        <NukeSection
+          currentNuke={currentNuke}
+          recentNukes={recentNukes}
+          guardSubmit={guardSubmit}
+        />
       </s-page>
     );
   }
@@ -689,7 +716,7 @@ export default function BenchmarksPage() {
                 <s-table-cell>
                   <s-stack direction="inline" gap="small-200" align-items="center">
                     {b.status === "running" ? (
-                      <Form method="post">
+                      <Form method="post" onSubmit={guardSubmit}>
                         <input type="hidden" name="_action" value="cancel" />
                         <input type="hidden" name="benchmarkId" value={b.id} />
                         <s-button
@@ -706,7 +733,7 @@ export default function BenchmarksPage() {
                     ) : (
                       <>
                         {!isQuery && (b.cleanupStatus === "none" || b.cleanupStatus === "failed") && (
-                          <Form method="post">
+                          <Form method="post" onSubmit={guardSubmit}>
                             <input type="hidden" name="_action" value="cleanup" />
                             <input type="hidden" name="benchmarkId" value={b.id} />
                             <s-button
@@ -720,7 +747,7 @@ export default function BenchmarksPage() {
                             </s-button>
                           </Form>
                         )}
-                        <Form method="post">
+                        <Form method="post" onSubmit={guardSubmit}>
                           <input type="hidden" name="_action" value="delete" />
                           <input type="hidden" name="benchmarkId" value={b.id} />
                           <s-button
@@ -745,7 +772,11 @@ export default function BenchmarksPage() {
         </s-table>
       </s-section>
 
-      <NukeSection currentNuke={currentNuke} recentNukes={recentNukes} />
+      <NukeSection
+        currentNuke={currentNuke}
+        recentNukes={recentNukes}
+        guardSubmit={guardSubmit}
+      />
     </s-page>
   );
 }

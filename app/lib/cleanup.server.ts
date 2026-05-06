@@ -578,7 +578,22 @@ export async function deleteNukeRun(id: string): Promise<void> {
       `Cannot delete nuke run ${id} while it is ${row.status}. Cancel it first.`,
     );
   }
-  await prisma.nukeRun.delete({ where: { id } });
+  try {
+    await prisma.nukeRun.delete({ where: { id } });
+  } catch (err) {
+    // P2025 = "Record to delete does not exist." If two requests raced
+    // past the findUnique check above, the second one lands here when the
+    // first has already deleted the row. Treat as idempotent.
+    if (
+      err &&
+      typeof err === "object" &&
+      "code" in err &&
+      (err as { code?: unknown }).code === "P2025"
+    ) {
+      return;
+    }
+    throw err;
+  }
 }
 
 export async function listNukeRuns(limit = 20) {

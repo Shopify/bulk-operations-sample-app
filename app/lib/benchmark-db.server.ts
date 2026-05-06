@@ -355,7 +355,27 @@ export async function getRunningBenchmark() {
   });
 }
 
-/** Delete a benchmark by ID. */
-export async function deleteBenchmark(id: string) {
-  return prisma.benchmark.delete({ where: { id } });
+/**
+ * Delete a benchmark by ID. Idempotent: a missing row is treated as a
+ * successful no-op so concurrent double-submits don't 500. Returns true
+ * if a row was actually deleted, false if it was already gone.
+ */
+export async function deleteBenchmark(id: string): Promise<boolean> {
+  try {
+    await prisma.benchmark.delete({ where: { id } });
+    return true;
+  } catch (err) {
+    // Prisma `P2025` = "Record to delete does not exist." Most commonly hit
+    // by a fast double-click that fires two delete requests — the second
+    // arrives after the first has already removed the row. Idempotent.
+    if (
+      err &&
+      typeof err === "object" &&
+      "code" in err &&
+      (err as { code?: unknown }).code === "P2025"
+    ) {
+      return false;
+    }
+    throw err;
+  }
 }
