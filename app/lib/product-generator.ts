@@ -574,10 +574,10 @@ export const MAX_PRODUCTS_PER_CHUNK = Math.floor(
  * Batch-size sweet spot for each bulk operation. Below this, splitting work
  * into more operations tends to add overhead without buying more parallelism.
  */
-const BULK_PER_OP_SWEET_SPOT = 10_000;
+const BULK_PER_OP_SWEET_SPOT = 1_000;
 
 /** Product count at which using all {@link MAX_BULK_OPS} operations is clearly best. */
-export const BULK_FULL_PARALLELISM_THRESHOLD = MAX_BULK_OPS * BULK_PER_OP_SWEET_SPOT; // 50 000
+export const BULK_FULL_PARALLELISM_THRESHOLD = MAX_BULK_OPS * BULK_PER_OP_SWEET_SPOT; // 5 000
 
 /**
  * Recommend how many bulk operations to run in parallel for a given product count.
