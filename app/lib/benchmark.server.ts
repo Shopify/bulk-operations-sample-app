@@ -421,12 +421,21 @@ function reconcileOpTimingWithShopify(op: BulkSubOperation, label: string) {
 // ---------------------------------------------------------------------------
 
 function pushTimeline(state: BenchmarkState) {
-  state.timeline.push({
+  const point = {
     timestamp: Date.now() - state.startedAt,
     syncCompleted: state.sync.completed,
     bulkCompleted: state.bulk.completed,
     bulkOps: state.bulk.operations.map((op) => op.completed),
-  });
+  };
+  const last = state.timeline[state.timeline.length - 1];
+  if (
+    last !== undefined &&
+    Math.floor(point.timestamp / 1000) === Math.floor(last.timestamp / 1000)
+  ) {
+    state.timeline[state.timeline.length - 1] = point;
+  } else {
+    state.timeline.push(point);
+  }
 }
 
 // ---------------------------------------------------------------------------

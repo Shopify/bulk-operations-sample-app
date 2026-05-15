@@ -441,10 +441,16 @@ export function BenchmarkForm({
           Create products using both the <s-text type="strong">Synchronous GraphQL API</s-text> and{" "}
           <s-text type="strong">Bulk Operations API</s-text> simultaneously, then compare
           performance in real time. Products are created as drafts and stamped
-          with two tags — a shared <s-badge>benchmark-test</s-badge> tag plus a
-          unique per-run tag like <s-badge>benchmark-abc12345</s-badge> — so
-          cleanup can find every product this run created, even if you cancel
-          mid-flight.
+          with two tags — a shared{" "}
+          <span style={{ display: "inline-flex", verticalAlign: "middle" }}>
+            <s-badge>benchmark-test</s-badge>
+          </span>{" "}
+          tag plus a unique per-run tag like{" "}
+          <span style={{ display: "inline-flex", verticalAlign: "middle" }}>
+            <s-badge>benchmark-abc12345</s-badge>
+          </span>{" "}
+          — so cleanup can find every product this run created, even if you
+          cancel mid-flight.
         </s-paragraph>
 
         <s-stack direction="inline" gap="base" align-items="end">

@@ -115,6 +115,8 @@ function BulkSegmentedProgress({
   const { bulk } = data;
   const elapsed = ((bulk.finishedAt || Date.now()) - bulk.startedAt) / 1000;
   const rate = elapsed > 0 ? bulk.completed / elapsed : 0;
+  const remaining = bulk.total - bulk.completed;
+  const etaSeconds = !bulk.done && rate > 0 && remaining > 0 ? remaining / rate : null;
 
   // Bucket operations by phase so we can render each group compactly.
   // The "active" bucket gets per-op detail; the rest collapse into summaries.
@@ -144,6 +146,7 @@ function BulkSegmentedProgress({
         </s-stack>
         <s-text color="subdued">
           {bulk.completed}/{bulk.total} products &middot; {rate.toFixed(1)}/sec &middot; {formatElapsed(elapsed)}
+          {etaSeconds !== null && <> &middot; ETA ~{formatElapsed(etaSeconds)}</>}
         </s-text>
       </div>
 
@@ -178,7 +181,7 @@ function BulkSegmentedProgress({
               Active ({active.length})
             </s-text>
           </div>
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))", gap: "8px" }}>
+          <div style={{ display: "grid", gridTemplateColumns: `repeat(${active.length}, minmax(0, 1fr))`, gap: "8px" }}>
             {active.map((op) => {
               const color = BULK_OP_COLORS[op.index % BULK_OP_COLORS.length];
               const pct = op.total > 0 ? Math.min(100, (op.completed / op.total) * 100) : 0;
@@ -244,7 +247,7 @@ function BulkSegmentedProgress({
               {completed.reduce((sum, op) => sum + op.completed, 0).toLocaleString()} products total
             </s-text>
           </div>
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))", gap: "6px" }}>
+          <div style={{ display: "grid", gridTemplateColumns: `repeat(${completed.length}, minmax(0, 1fr))`, gap: "6px" }}>
             {completed.map((op) => {
               const color = BULK_OP_COLORS[op.index % BULK_OP_COLORS.length];
               const shortId = op.operationId
@@ -265,24 +268,38 @@ function BulkSegmentedProgress({
                     background: "rgba(76, 175, 80, 0.08)",
                     borderRadius: 6,
                     borderLeft: `3px solid ${color}`,
-                    display: "flex",
-                    justifyContent: "space-between",
-                    alignItems: "center",
-                    gap: "8px",
+                    minWidth: 0,
                   }}
                 >
-                  <div style={{ minWidth: 0, display: "flex", flexDirection: "column" }}>
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      gap: "8px",
+                    }}
+                  >
                     <s-text type="strong">#{op.index + 1}</s-text>
-                    <s-text color="subdued">{shortId}</s-text>
+                    <s-text>
+                      {op.completed.toLocaleString()}
+                      {durationMs > 0 && (
+                        <s-text color="subdued"> · {formatElapsed(durationMs / 1000)}</s-text>
+                      )}
+                    </s-text>
                   </div>
-                  <div style={{ textAlign: "right" }}>
-                    <s-text>{op.completed.toLocaleString()}</s-text>
-                    {durationMs > 0 && (
-                      <>
-                        {" "}
-                        <s-text color="subdued">· {formatElapsed(durationMs / 1000)}</s-text>
-                      </>
-                    )}
+                  <div
+                    style={{
+                      fontFamily:
+                        "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+                      fontSize: "0.75rem",
+                      color: "var(--p-color-text-subdued, #6d7175)",
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap",
+                    }}
+                    title={shortId}
+                  >
+                    {shortId}
                   </div>
                 </div>
               );
@@ -300,7 +317,7 @@ function BulkSegmentedProgress({
               Failed ({failed.length})
             </s-text>
           </div>
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))", gap: "6px" }}>
+          <div style={{ display: "grid", gridTemplateColumns: `repeat(${failed.length}, minmax(0, 1fr))`, gap: "6px" }}>
             {failed.map((op) => {
               const shortId = op.operationId
                 ? op.operationId.replace("gid://shopify/BulkOperation/", "#")
@@ -362,8 +379,10 @@ export function BenchmarkProgress({ data, onCancel, isCanceling, onRefresh, isRe
               {data.productTag && (
                 <>
                   {" "}Every product is tagged{" "}
-                  <s-badge>{data.productTag}</s-badge> so cleanup can find
-                  them all even if you cancel.
+                  <span style={{ display: "inline-flex", verticalAlign: "middle" }}>
+                    <s-badge>{data.productTag}</s-badge>
+                  </span>{" "}
+                  so cleanup can find them all even if you cancel.
                 </>
               )}
             </>

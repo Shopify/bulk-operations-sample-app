@@ -62,6 +62,8 @@ export function ProgressBar({
   const percent = total > 0 ? Math.min(100, (completed / total) * 100) : 0;
   const elapsed = ((finishedAt || Date.now()) - startedAt) / 1000;
   const rate = elapsed > 0 ? completed / elapsed : 0;
+  const remaining = total - completed;
+  const etaSeconds = !done && rate > 0 && remaining > 0 ? remaining / rate : null;
   const ptsPerSec = pointsConsumed !== undefined && elapsed > 0
     ? pointsConsumed / elapsed
     : null;
@@ -106,6 +108,9 @@ export function ProgressBar({
             </>
           )}
           {" "}&middot; {formatElapsed(elapsed)}
+          {etaSeconds !== null && (
+            <> &middot; ETA ~{formatElapsed(etaSeconds)}</>
+          )}
         </s-text>
       </div>
       <div
