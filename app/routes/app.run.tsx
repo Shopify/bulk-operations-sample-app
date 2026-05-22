@@ -9,7 +9,8 @@ import { getRunningBenchmark } from "../lib/benchmark-db.server";
 import { runBootSweep } from "../lib/benchmark.server";
 import { getCurrentNukeRun } from "../lib/cleanup.server";
 import { readBenchmarkForPoll } from "./api.benchmark.poll";
-import { BenchmarkForm } from "../components/BenchmarkForm";
+import { MutationBenchmarkForm } from "../components/MutationBenchmarkForm";
+import { QueryBenchmarkForm } from "../components/QueryBenchmarkForm";
 import { BenchmarkPreparing } from "../components/BenchmarkPreparing";
 import { BenchmarkProgress } from "../components/BenchmarkProgress";
 import { BenchmarkResults } from "../components/BenchmarkResults";
@@ -377,9 +378,16 @@ export default function RunBenchmark() {
         </s-banner>
       )}
 
-      {phase === "config" && (
-        <BenchmarkForm
-          benchmarkType={benchmarkType}
+      {phase === "config" && benchmarkType === "queries" && (
+        <QueryBenchmarkForm
+          onSubmit={() => startBenchmark(0, 0, 1, false)}
+          isLoading={isStarting}
+          disabled={isNukeActive}
+        />
+      )}
+
+      {phase === "config" && benchmarkType === "mutations" && (
+        <MutationBenchmarkForm
           onSubmit={startBenchmark}
           isLoading={isStarting}
           disabled={isNukeActive}

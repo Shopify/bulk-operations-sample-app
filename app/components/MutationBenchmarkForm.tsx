@@ -9,12 +9,11 @@ import {
 } from "../lib/product-generator";
 import {
   BULK_OPERATION_RUN_MUTATION,
-  BULK_OPERATION_RUN_QUERY,
-  PRODUCTS_BULK_QUERY,
-  PRODUCTS_PAGINATED_QUERY,
   PRODUCT_CREATE,
   PRODUCT_CREATE_BULK_MUTATION,
 } from "../lib/graphql/mutations";
+import { BenchmarkTypeToggle } from "./BenchmarkTypeToggle";
+
 // Lazy-loaded so prism-react-renderer (~136 KB of JS + embedded themes and
 // language defs) isn't blocking the form's first render. The preview only
 // lives at the bottom of the page — users see the inputs immediately and
@@ -23,32 +22,21 @@ const QueryPreview = lazy(() =>
   import("./QueryPreview").then((m) => ({ default: m.QueryPreview })),
 );
 
-type BenchmarkType = "mutations" | "queries";
-
-interface BenchmarkFormProps {
-  benchmarkType: BenchmarkType;
+interface MutationBenchmarkFormProps {
   onSubmit: (
     productCount: number,
     variantsPerProduct: number,
     operationsCount: number,
     autoCleanup: boolean,
-    extras?: { queryPageSize?: number },
   ) => void;
   isLoading: boolean;
   /**
    * When true, the Run button is disabled. Used to block starting a new
-   * benchmark while another long-running job (e.g. a store-wide delete) is
-   * in flight.
+   * test while another long-running job (e.g. a store-wide delete) is in
+   * flight.
    */
   disabled?: boolean;
 }
-
-/**
- * Sync-path page size for the query benchmark. Always Shopify's max (250)
- * — the goal of the benchmark is sync-vs-bulk, not "sync at handicapped
- * page sizes", so we don't expose this as a knob.
- */
-const SYNC_QUERY_PAGE_SIZE = 250;
 
 /** Shopify's hard staged-upload size cap for `bulkOperationRunMutation`. */
 const SHOPIFY_BULK_FILE_LIMIT_BYTES = 100 * 1024 * 1024;
@@ -88,11 +76,6 @@ function PlanStat({
   );
 }
 
-/**
- * Placeholder shown while prism-react-renderer downloads. Roughly the
- * same height as the real preview so the page layout doesn't jump when
- * the lazy chunk finishes loading.
- */
 function QueryPreviewSkeleton() {
   return (
     <s-box
@@ -185,29 +168,15 @@ const BULK_MUTATION_VARS = JSON.stringify(
   2,
 );
 
-/** Variables we pass to `bulkOperationRunQuery`. */
-const BULK_QUERY_VARS = JSON.stringify(
-  {
-    query: "{ products { edges { node { id title ... } } } }",
-  },
-  null,
-  2,
-);
-
-export function BenchmarkForm({
-  benchmarkType,
+export function MutationBenchmarkForm({
   onSubmit,
   isLoading,
   disabled = false,
-}: BenchmarkFormProps) {
-  const isQuery = benchmarkType === "queries";
-
-  // Mutation-specific state
-  const [productCount, setProductCount] = useState(25);
-  const [variantsPerProduct, setVariantsPerProduct] = useState(1);
+}: MutationBenchmarkFormProps) {
+  const [productCount, setProductCount] = useState(50_000);
+  const [variantsPerProduct, setVariantsPerProduct] = useState(3);
   const [operationsOverride, setOperationsOverride] = useState<number | null>(null);
   const [autoCleanup, setAutoCleanup] = useState(false);
-
 
   const recommendedOps = useMemo(
     () => recommendedOperationsCount(productCount),
@@ -246,196 +215,12 @@ export function BenchmarkForm({
   const fileSizeDriven = totalOps > effectiveOps;
 
   const handleRun = useCallback(() => {
-    if (isQuery) {
-      // Query benchmarks don't use productCount / variants / bulk-op sharding.
-      // We pass zero placeholders where the server doesn't need them; the
-      // server defaults page size to 250 when no override is sent.
-      onSubmit(0, 0, 1, false);
-    } else {
-      onSubmit(productCount, variantsPerProduct, effectiveOps, autoCleanup);
-    }
-  }, [
-    isQuery,
-    onSubmit,
-    productCount,
-    variantsPerProduct,
-    effectiveOps,
-    autoCleanup,
-  ]);
-
-  /**
-   * Shared header with a type toggle. Switching benchmark type is wired to
-   * the URL (loader re-reads `?type=`), so we just navigate rather than
-   * lifting a type-setting callback into the parent.
-   */
-  const typeToggle = (
-    <s-section heading={
-      isQuery ? "Bulk Query Test" : "Bulk Mutation Test"
-    }>
-      <s-stack direction="inline" gap="base" align-items="center">
-        <s-text color="subdued">Running:</s-text>
-        {isQuery ? (
-          <s-badge tone="success">Queries — read</s-badge>
-        ) : (
-          <s-badge tone="info">Mutations — write</s-badge>
-        )}
-        <div style={{ flex: 1 }} />
-        <s-button
-          variant="tertiary"
-          href={isQuery ? "/app/run?type=mutations" : "/app/run?type=queries"}
-        >
-          {isQuery ? "Switch to Mutations" : "Switch to Queries"}
-        </s-button>
-        <s-button variant="tertiary" href="/app">
-          ← Back
-        </s-button>
-      </s-stack>
-    </s-section>
-  );
-
-  if (isQuery) {
-    return (
-      <>
-        {typeToggle}
-        <s-section heading="Test Configuration">
-          <s-paragraph>
-            Export every product in your store using both the{" "}
-            <s-text type="strong">paginated GraphQL query</s-text> and a{" "}
-            <s-text type="strong">bulk query operation</s-text>. Both paths pull
-            the same rich field selection — description, SEO, tags, variants,
-            metafields, and media — so the comparison is apples-to-apples.
-          </s-paragraph>
-
-          {/* No knobs to expose here — the bulk path has no useful tuning,
-              and we always run sync at Shopify's max page size (250) so we
-              don't artificially slow it down. */}
-          <div style={{ marginTop: "8px" }}>
-            <s-button
-              variant="primary"
-              onClick={handleRun}
-              {...(isLoading ? { loading: true } : {})}
-              {...(disabled ? { disabled: true } : {})}
-            >
-              Run Test
-            </s-button>
-          </div>
-        </s-section>
-
-        <s-section heading="How it works">
-          <s-box padding="base" background="subdued" border-radius="base">
-            <s-stack direction="block" gap="base">
-              <s-stack direction="inline" gap="base" align-items="center">
-                <s-badge tone="info">Sync API</s-badge>
-                <s-text>
-                  Paginates through the <code>products</code> connection with
-                  the full field selection. The rate controller measures{" "}
-                  <code>actualQueryCost</code> from each response and adapts
-                  concurrency to aim for the full point budget per second —
-                  not a fixed requests-per-second cap, since every page has a
-                  different cost.
-                </s-text>
-              </s-stack>
-              <s-divider />
-              <s-stack direction="inline" gap="base" align-items="center">
-                <s-badge tone="success">Bulk API</s-badge>
-                <s-text>
-                  Submits one <code>bulkOperationRunQuery</code> with the same
-                  field selection, then polls until the JSONL result is ready.
-                  Bypasses the standard rate limit entirely — Shopify walks
-                  the whole connection server-side and streams the output to
-                  a signed URL we download at the end.
-                </s-text>
-              </s-stack>
-            </s-stack>
-          </s-box>
-
-          <div style={{ marginTop: "16px" }}>
-            <Suspense fallback={<QueryPreviewSkeleton />}>
-            <QueryPreview
-              heading="GraphQL operations we'll run"
-              blocks={[
-                {
-                  label: "Sync",
-                  tone: "info",
-                  caption: (
-                    <>
-                      Called in a loop from the server:{" "}
-                      <code>{`admin.graphql(query, { variables: { first, after } })`}</code>
-                    </>
-                  ),
-                  samples: [
-                    {
-                      label: "Query",
-                      language: "graphql",
-                      code: PRODUCTS_PAGINATED_QUERY,
-                    },
-                    {
-                      label: "Variables",
-                      language: "json",
-                      caption: <>Paging parameters for each page of the export.</>,
-                      code: JSON.stringify(
-                        { first: SYNC_QUERY_PAGE_SIZE, after: null },
-                        null,
-                        2,
-                      ),
-                    },
-                  ],
-                },
-                {
-                  label: "Bulk",
-                  tone: "success",
-                  caption: (
-                    <>
-                      One server-side call:{" "}
-                      <code>bulkOperationRunQuery</code> with the query string
-                      passed as an argument; Shopify walks the whole
-                      connection server-side and streams JSONL to a signed
-                      URL we download when it completes.
-                    </>
-                  ),
-                  samples: [
-                    {
-                      label: "Outer mutation",
-                      language: "graphql",
-                      caption: (
-                        <>
-                          What we send to <code>admin.graphql(...)</code>.
-                        </>
-                      ),
-                      code: BULK_OPERATION_RUN_QUERY,
-                    },
-                    {
-                      label: "Variables",
-                      language: "json",
-                      caption: (
-                        <>
-                          The <code>query</code> string argument — the full
-                          value is shown below.
-                        </>
-                      ),
-                      code: BULK_QUERY_VARS,
-                    },
-                    {
-                      label: "Query string we send as the `query` argument",
-                      language: "graphql",
-                      code: PRODUCTS_BULK_QUERY,
-                    },
-                  ],
-                },
-              ]}
-            />
-            </Suspense>
-          </div>
-        </s-section>
-      </>
-    );
-  }
-
-  // --- Mutation form (default) -------------------------------------------
+    onSubmit(productCount, variantsPerProduct, effectiveOps, autoCleanup);
+  }, [onSubmit, productCount, variantsPerProduct, effectiveOps, autoCleanup]);
 
   return (
     <>
-      {typeToggle}
+      <BenchmarkTypeToggle benchmarkType="mutations" />
       <s-section heading="Test Configuration">
         <s-paragraph>
           Create products using both the <s-text type="strong">Synchronous GraphQL API</s-text> and{" "}
@@ -495,83 +280,6 @@ export function BenchmarkForm({
             </s-select>
           </div>
         </s-stack>
-
-        {/* Bulk operation plan — derived from inputs + slider, always visible.
-            This is the source of truth for what will actually happen on the
-            server: the slider below influences this plan but doesn't always
-            win (the file-size cap can force more ops). */}
-        <s-box padding="base" background="subdued" border-radius="base">
-          <s-stack direction="block" gap="base">
-            <s-stack direction="inline" gap="small-200" align-items="center">
-              <s-text type="strong">Bulk operation plan</s-text>
-              {fileSizeDriven && (
-                <s-badge tone="info">File-size split</s-badge>
-              )}
-            </s-stack>
-            <div
-              style={{
-                display: "grid",
-                gridTemplateColumns:
-                  "repeat(auto-fit, minmax(140px, 1fr))",
-                gap: "16px",
-              }}
-            >
-              <PlanStat
-                label="Total payload"
-                value={formatBytes(plan.estimatedTotalBytes)}
-                hint={`${productCount.toLocaleString()} products × ~${formatBytes(
-                  plan.estimatedTotalBytes / Math.max(1, productCount),
-                )}/line`}
-              />
-              <PlanStat
-                label="Bulk operations"
-                value={`${totalOps}`}
-                hint={
-                  totalOps === 1
-                    ? "runs alone"
-                    : queuedOps > 0
-                      ? `${concurrentOps} run in parallel, ${queuedOps} queue`
-                      : `all ${totalOps} run in parallel`
-                }
-              />
-              <PlanStat
-                label="Per operation"
-                value={`~${avgPerOpProducts.toLocaleString()} products`}
-                hint={`~${formatBytes(avgPerOpBytes)} JSONL`}
-              />
-            </div>
-            <s-text color="subdued">
-              Each file is packed as full as possible up to{" "}
-              <s-text type="strong">
-                {formatBytes(BULK_MAX_BYTES_PER_CHUNK)}
-              </s-text>
-              {" "}— a small safety margin under Shopify's hard{" "}
-              {formatBytes(SHOPIFY_BULK_FILE_LIMIT_BYTES)} per-operation
-              cap.
-              {totalOps > 1 && (
-                <>
-                  {" "}Splitting into {totalOps} files keeps every upload
-                  under the cap while letting Shopify run up to{" "}
-                  {MAX_BULK_OPS} of them in parallel.
-                </>
-              )}
-              {queuedOps > 0 && (
-                <>
-                  {" "}The first {concurrentOps} start immediately;
-                  the remaining {queuedOps} are generated and uploaded
-                  automatically as earlier ops finish.
-                </>
-              )}
-              {fileSizeDriven && queuedOps === 0 && (
-                <>
-                  {" "}Your selected {effectiveOps} op
-                  {effectiveOps === 1 ? "" : "s"} would have exceeded the
-                  per-file cap, so the planner bumped it up to {totalOps}.
-                </>
-              )}
-            </s-text>
-          </s-stack>
-        </s-box>
 
         <s-box padding="base" background="subdued" border-radius="base">
           <s-stack direction="block" gap="base">
@@ -653,10 +361,100 @@ export function BenchmarkForm({
           </s-stack>
         </s-box>
 
-        {/* Primary action lives in the Configuration section so it's
-            directly under the inputs instead of buried beneath the
-            How-It-Works + GraphQL preview block. */}
-        <div style={{ marginTop: "24px" }}>
+        {/* Bulk operation plan — derived from the inputs and slider above.
+            This is the source of truth for what will actually happen on the
+            server: the slider influences this plan but doesn't always win
+            (the file-size cap can force more ops). */}
+        <s-box padding="base" background="subdued" border-radius="base">
+          <s-stack direction="block" gap="base">
+            <s-stack direction="inline" gap="small-200" align-items="center">
+              <s-text type="strong">Bulk operation plan</s-text>
+              {fileSizeDriven && (
+                <s-badge tone="info">File-size split</s-badge>
+              )}
+            </s-stack>
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns:
+                  "repeat(auto-fit, minmax(140px, 1fr))",
+                gap: "16px",
+              }}
+            >
+              <PlanStat
+                label="Total payload"
+                value={formatBytes(plan.estimatedTotalBytes)}
+                hint={`${productCount.toLocaleString()} products × ~${formatBytes(
+                  plan.estimatedTotalBytes / Math.max(1, productCount),
+                )}/line`}
+              />
+              <PlanStat
+                label="Bulk operations"
+                value={`${totalOps}`}
+                hint={
+                  totalOps === 1
+                    ? "runs alone"
+                    : queuedOps > 0
+                      ? `${concurrentOps} run in parallel, ${queuedOps} queue`
+                      : `all ${totalOps} run in parallel`
+                }
+              />
+              <PlanStat
+                label="Per operation"
+                value={`~${avgPerOpProducts.toLocaleString()} products`}
+                hint={`~${formatBytes(avgPerOpBytes)} JSONL`}
+              />
+            </div>
+            <s-text color="subdued">
+              Each file is packed as full as possible up to{" "}
+              <s-text type="strong">
+                {formatBytes(BULK_MAX_BYTES_PER_CHUNK)}
+              </s-text>
+              {" "}— a small safety margin under Shopify's hard{" "}
+              {formatBytes(SHOPIFY_BULK_FILE_LIMIT_BYTES)} per-operation
+              cap.
+              {totalOps > 1 && (
+                <>
+                  {" "}Splitting into {totalOps} files keeps every upload
+                  under the cap while letting Shopify run up to{" "}
+                  {MAX_BULK_OPS} of them in parallel.
+                </>
+              )}
+              {queuedOps > 0 && (
+                <>
+                  {" "}The first {concurrentOps} start immediately;
+                  the remaining {queuedOps} are generated and uploaded
+                  automatically as earlier ops finish.
+                </>
+              )}
+              {fileSizeDriven && queuedOps === 0 && (
+                <>
+                  {" "}Your selected {effectiveOps} op
+                  {effectiveOps === 1 ? "" : "s"} would have exceeded the
+                  per-file cap, so the planner bumped it up to {totalOps}.
+                </>
+              )}
+            </s-text>
+          </s-stack>
+        </s-box>
+
+        <s-box padding="base" background="subdued" border-radius="base">
+          <s-stack direction="block" gap="small-200">
+            <s-checkbox
+              label="Auto-delete products when test completes"
+              checked={autoCleanup || undefined}
+              onChange={(e: any) => setAutoCleanup(!!e.target?.checked)}
+            />
+            <s-text color="subdued">
+              When enabled, a background bulk operation will delete every
+              product created by this test (sync + bulk) once the run
+              finishes. You can also trigger cleanup later from the
+              <s-link href="/app/benchmarks"> Test History</s-link> page.
+            </s-text>
+          </s-stack>
+        </s-box>
+
+        <div style={{ marginTop: "8px" }}>
           <s-button
             variant="primary"
             onClick={handleRun}
@@ -703,114 +501,96 @@ export function BenchmarkForm({
 
         <div style={{ marginTop: "16px" }}>
           <Suspense fallback={<QueryPreviewSkeleton />}>
-          <QueryPreview
-            heading="GraphQL operations we'll run"
-            blocks={[
-              {
-                label: "Sync",
-                tone: "info",
-                caption: (
-                  <>
-                    Called once per product from the server:{" "}
-                    <code>{`admin.graphql(query, { variables: { product } })`}</code>
-                  </>
-                ),
-                samples: [
-                  {
-                    label: "Mutation",
-                    language: "graphql",
-                    code: PRODUCT_CREATE,
-                  },
-                  {
-                    label: "Variables (one example product)",
-                    language: "json",
-                    caption: (
-                      <>
-                        The generator produces a unique payload per product
-                        with 11 metafields, full SEO, and up to 100 variants.
-                      </>
-                    ),
-                    code: PRODUCT_CREATE_SAMPLE_VARS,
-                  },
-                ],
-              },
-              {
-                label: "Bulk",
-                tone: "success",
-                caption: (
-                  <>
-                    Three steps: (1){" "}
-                    <code>stagedUploadsCreate</code> to reserve a signed
-                    upload URL, (2) <code>POST</code> the JSONL file to that
-                    URL, (3) <code>bulkOperationRunMutation</code> pointing at
-                    the uploaded path — Shopify replays the mutation server
-                    side, once per JSONL line.
-                  </>
-                ),
-                samples: [
-                  {
-                    label: "Outer mutation",
-                    language: "graphql",
-                    caption: (
-                      <>
-                        What we send to <code>admin.graphql(...)</code> after
-                        the JSONL upload finishes.
-                      </>
-                    ),
-                    code: BULK_OPERATION_RUN_MUTATION,
-                  },
-                  {
-                    label: "Variables",
-                    language: "json",
-                    caption: (
-                      <>
-                        The <code>mutation</code> string (shown below) plus
-                        the staged upload path we got from{" "}
-                        <code>stagedUploadsCreate</code>.
-                      </>
-                    ),
-                    code: BULK_MUTATION_VARS,
-                  },
-                  {
-                    label: "Mutation string we send as the `mutation` argument",
-                    language: "graphql",
-                    code: PRODUCT_CREATE_BULK_MUTATION,
-                  },
-                  {
-                    label: "JSONL file uploaded to the staged path",
-                    language: "json",
-                    caption: (
-                      <>
-                        One JSON line per product — Shopify runs the mutation
-                        above once for each line, using the object as <code>$input</code>.
-                      </>
-                    ),
-                    code: BULK_MUTATION_JSONL_SAMPLE,
-                  },
-                ],
-              },
-            ]}
-          />
+            <QueryPreview
+              heading="GraphQL operations we'll run"
+              blocks={[
+                {
+                  label: "Sync",
+                  tone: "info",
+                  caption: (
+                    <>
+                      Called once per product from the server:{" "}
+                      <code>{`admin.graphql(query, { variables: { product } })`}</code>
+                    </>
+                  ),
+                  samples: [
+                    {
+                      label: "Mutation",
+                      language: "graphql",
+                      code: PRODUCT_CREATE,
+                    },
+                    {
+                      label: "Variables (one example product)",
+                      language: "json",
+                      caption: (
+                        <>
+                          The generator produces a unique payload per product
+                          with 11 metafields, full SEO, and up to 100 variants.
+                        </>
+                      ),
+                      code: PRODUCT_CREATE_SAMPLE_VARS,
+                    },
+                  ],
+                },
+                {
+                  label: "Bulk",
+                  tone: "success",
+                  caption: (
+                    <>
+                      Three steps: (1){" "}
+                      <code>stagedUploadsCreate</code> to reserve a signed
+                      upload URL, (2) <code>POST</code> the JSONL file to that
+                      URL, (3) <code>bulkOperationRunMutation</code> pointing at
+                      the uploaded path — Shopify replays the mutation server
+                      side, once per JSONL line.
+                    </>
+                  ),
+                  samples: [
+                    {
+                      label: "Outer mutation",
+                      language: "graphql",
+                      caption: (
+                        <>
+                          What we send to <code>admin.graphql(...)</code> after
+                          the JSONL upload finishes.
+                        </>
+                      ),
+                      code: BULK_OPERATION_RUN_MUTATION,
+                    },
+                    {
+                      label: "Variables",
+                      language: "json",
+                      caption: (
+                        <>
+                          The <code>mutation</code> string (shown below) plus
+                          the staged upload path we got from{" "}
+                          <code>stagedUploadsCreate</code>.
+                        </>
+                      ),
+                      code: BULK_MUTATION_VARS,
+                    },
+                    {
+                      label: "Mutation string we send as the `mutation` argument",
+                      language: "graphql",
+                      code: PRODUCT_CREATE_BULK_MUTATION,
+                    },
+                    {
+                      label: "JSONL file uploaded to the staged path",
+                      language: "json",
+                      caption: (
+                        <>
+                          One JSON line per product — Shopify runs the mutation
+                          above once for each line, using the object as <code>$input</code>.
+                        </>
+                      ),
+                      code: BULK_MUTATION_JSONL_SAMPLE,
+                    },
+                  ],
+                },
+              ]}
+            />
           </Suspense>
         </div>
-
-        <s-divider />
-
-        <s-box padding="base" background="subdued" border-radius="base">
-          <s-stack direction="block" gap="small-200">
-            <s-checkbox
-              label="Auto-delete products when test completes"
-              checked={autoCleanup || undefined}
-              onChange={(e: any) => setAutoCleanup(!!e.target?.checked)}
-            />
-            <s-text color="subdued">
-              When enabled, a background bulk operation will delete every
-              product created by this test (sync + bulk) once the run
-              finishes. You can also trigger cleanup later from the
-              <s-link href="/app/benchmarks"> Test History</s-link> page.
-            </s-text>
-          </s-stack>
-        </s-box>
       </s-section>
     </>
   );
