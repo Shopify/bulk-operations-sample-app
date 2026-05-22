@@ -71,8 +71,8 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     return data(
       {
         error:
-          `A ${kind} benchmark is already running on this store. ` +
-          `Wait for it to finish (or cancel it from the running-benchmark ` +
+          `A ${kind} test is already running on this store. ` +
+          `Wait for it to finish (or cancel it from the running test ` +
           `view) before starting a new one.`,
         runningBenchmarkId: existingRun.id,
         runningBenchmarkType: existingRun.type,
@@ -136,7 +136,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
           {
             error:
               `A ${err.existing.type === "queries" ? "query" : "mutation"} ` +
-              `benchmark is already running on this store.`,
+              `test is already running on this store.`,
             runningBenchmarkId: err.existing.id,
             runningBenchmarkType: err.existing.type,
           },
@@ -244,7 +244,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
         {
           error:
             `A ${error.existing.type === "queries" ? "query" : "mutation"} ` +
-            `benchmark is already running on this store.`,
+            `test is already running on this store.`,
           runningBenchmarkId: error.existing.id,
           runningBenchmarkType: error.existing.type,
         },
@@ -253,7 +253,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     }
     console.error("[benchmark] Failed to initialize:", error);
     return data(
-      { error: error instanceof Error ? error.message : "Failed to initialize benchmark" },
+      { error: error instanceof Error ? error.message : "Failed to initialize test" },
       { status: 500 },
     );
   }

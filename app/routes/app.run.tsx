@@ -158,8 +158,8 @@ export default function RunBenchmark() {
   } = useLoaderData<typeof loader>();
 
   const pageHeading = benchmarkType === "queries"
-    ? "Bulk Query Benchmark"
-    : "Bulk Mutation Benchmark";
+    ? "Bulk Query Test"
+    : "Bulk Mutation Test";
 
   // Auto-resume if a benchmark is running. The loader pre-fetches poll
   // data for any in-flight run so we skip the one-tick "Queued… / Chunk 0
@@ -268,18 +268,18 @@ export default function RunBenchmark() {
             setBenchmarkId(result.runningBenchmarkId);
             setPhase("running");
             shopify.toast.show(
-              "Benchmark was already running — resuming it instead.",
+              "Test was already running — resuming it instead.",
             );
             return;
           }
-          throw new Error(result.error || `Failed to start benchmark: ${response.statusText}`);
+          throw new Error(result.error || `Failed to start test: ${response.statusText}`);
         }
 
         setBenchmarkId(result.benchmarkId);
         setPhase("running");
       } catch (error) {
-        setPollError(error instanceof Error ? error.message : "Failed to start benchmark");
-        shopify.toast.show("Failed to start benchmark", { isError: true });
+        setPollError(error instanceof Error ? error.message : "Failed to start test");
+        shopify.toast.show("Failed to start test", { isError: true });
       } finally {
         setIsStarting(false);
       }
@@ -296,7 +296,7 @@ export default function RunBenchmark() {
         const response = await fetch(`/api/benchmark/poll?id=${benchmarkId}`);
         if (!response.ok) {
           if (response.status === 404) {
-            setPollError("Benchmark expired or not found. The server may have restarted.");
+            setPollError("Test expired or not found. The server may have restarted.");
             stopPolling();
             setPhase("config");
             return;
@@ -310,7 +310,7 @@ export default function RunBenchmark() {
         if (result.status === "failed") {
           stopPolling();
           setPhase("failed");
-          shopify.toast.show("Benchmark failed", { isError: true });
+          shopify.toast.show("Test failed", { isError: true });
           return;
         }
 
@@ -323,7 +323,7 @@ export default function RunBenchmark() {
         if (result.done) {
           stopPolling();
           setPhase("complete");
-          shopify.toast.show("Benchmark complete!");
+          shopify.toast.show("Test complete!");
         }
       } catch {
         // Transient network error — keep polling
@@ -367,12 +367,12 @@ export default function RunBenchmark() {
               : nukeStatus === "deleting"
                 ? `deleted ${nukeDeletedCount.toLocaleString()} of ${nukeProductCount.toLocaleString()}`
                 : nukeStatus}).
-            You can't start a new benchmark until it finishes — the nuke and
-            the benchmark would fight over the same rate-limit bucket and
+            You can't start a new test until it finishes — the nuke and
+            the test would fight over the same rate-limit bucket and
             produce misleading numbers.
           </s-paragraph>
           <s-paragraph>
-            Track progress on the <s-link href="/app/benchmarks">Benchmarks</s-link> page.
+            Track progress on the <s-link href="/app/benchmarks">Test History</s-link> page.
           </s-paragraph>
         </s-banner>
       )}
@@ -434,7 +434,7 @@ export default function RunBenchmark() {
               await fetch("/api/benchmark/cancel", { method: "POST", body: formData });
               stopPolling();
               handleReset();
-              shopify.toast.show("Benchmark canceled");
+              shopify.toast.show("Test canceled");
             } catch {
               shopify.toast.show("Failed to cancel", { isError: true });
             } finally {
@@ -462,7 +462,7 @@ export default function RunBenchmark() {
       )}
 
       {phase === "running" && !pollData && benchmarkType === "queries" && (
-        <s-section heading="Starting query benchmark…">
+        <s-section heading="Starting query test…">
           <s-paragraph>
             Counting products and kicking off both the paginated query and the
             bulk query. Progress will appear in a moment.
@@ -487,8 +487,8 @@ export default function RunBenchmark() {
 
       {phase === "failed" && pollData && (
         <>
-          <s-banner tone="critical" heading="Benchmark failed">
-            {pollData.bulk.error || "The benchmark was interrupted. The server may have restarted during execution."}
+          <s-banner tone="critical" heading="Test failed">
+            {pollData.bulk.error || "The test was interrupted. The server may have restarted during execution."}
           </s-banner>
           {(pollData.sync.completed > 0 || pollData.bulk.completed > 0) && (
             <BenchmarkResults data={pollData} onReset={handleReset} />
@@ -505,7 +505,7 @@ export default function RunBenchmark() {
 
       {phase === "cancelled" && pollData && (
         <>
-          <s-banner tone="info" heading="Benchmark canceled">
+          <s-banner tone="info" heading="Test canceled">
             You canceled this run. Partial progress is shown below, but the
             sync/bulk comparison isn't meaningful because at least one path
             didn't run to completion.
@@ -515,7 +515,7 @@ export default function RunBenchmark() {
           )}
           <div style={{ marginTop: "16px" }}>
             <s-button variant="primary" onClick={handleReset}>
-              Start another benchmark
+              Start another test
             </s-button>
           </div>
         </>

@@ -382,7 +382,7 @@ function buildDescriptionHtml(args: {
     `</table>`,
     `<h3>Care</h3>`,
     `<p>${category.care}</p>`,
-    `<p><em>Part of the Spring 2026 Editions benchmark collection — a curated set designed to showcase the full `,
+    `<p><em>Part of the Spring 2026 Editions sample collection — a curated set designed to showcase the full `,
     `range of product data you can configure in a single <code>productCreate</code> mutation.</em></p>`,
   ].join("\n");
 }

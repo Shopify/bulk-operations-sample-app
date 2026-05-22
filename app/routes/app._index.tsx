@@ -119,7 +119,7 @@ export default function Landing() {
   const mutationDisabledReason = nukeActive
     ? "A store-wide delete is in progress."
     : hasRunning
-      ? `A ${runningLabel} benchmark is already running.`
+      ? `A ${runningLabel} test is already running.`
       : undefined;
   const queryDisabledReason = mutationDisabledReason;
   const mutationResumeHref = hasRunning && runningBenchmarkType === "mutations"
@@ -130,11 +130,11 @@ export default function Landing() {
     : undefined;
 
   return (
-    <s-page heading="Bulk Operations Benchmark">
+    <s-page heading="Bulk Operations Sample">
       {hasRunning && (
-        <s-banner tone="info" heading="A benchmark is already running">
+        <s-banner tone="info" heading="A test is already running">
           <s-paragraph>
-            Jump back into the in-progress {runningLabel} benchmark — you can't
+            Jump back into the in-progress {runningLabel} test — you can't
             start another while one is active.
           </s-paragraph>
           <div style={{ marginTop: "8px" }}>
@@ -151,7 +151,7 @@ export default function Landing() {
       {nukeActive && (
         <s-banner tone="warning" heading="Store-wide delete in progress">
           <s-paragraph>
-            A delete-all-products job is currently running. Benchmarks are
+            A delete-all-products job is currently running. Tests are
             disabled until it finishes — they'd fight over the same rate-limit
             bucket and produce misleading numbers.
           </s-paragraph>
@@ -165,12 +165,38 @@ export default function Landing() {
 
       <s-section>
         <s-stack direction="block" gap="small-100">
-          <s-heading>Sync vs. Bulk, on your store.</s-heading>
+          <s-heading>Sync vs. Bulk, on your dev store.</s-heading>
           <s-paragraph>
-            See which Admin GraphQL approach moves your data faster — parallel
-            requests against the rate limit, or a single Bulk Operation. Pick
-            a benchmark to start.
+            This sample application demonstrates the performance of synchronous GraphQL operations (consuming all available{" "}
+            <s-link href="https://shopify.dev/docs/api/usage/limits#graphql-admin-api-rate-limits" target="_blank">
+              rate limits
+            </s-link>
+            ), vs use of bulk operations.
           </s-paragraph>
+          <s-paragraph>
+            <s-link href="https://shopify.dev/docs/api/usage/bulk-operations/imports" target="_blank">
+              Bulk mutations
+            </s-link>{" "}
+            and{" "}
+            <s-link href="https://shopify.dev/docs/api/usage/bulk-operations/queries" target="_blank">
+              bulk queries
+            </s-link>{" "}
+            are designed to simplify the process of asynchronously getting data in and out of Shopify. While their performance is optimized for larger data sets, any asynchronous process can benefit from the simplicity afforded by bulk operations:
+          </s-paragraph>
+          <s-unordered-list>
+            <s-list-item>Reduced infrastructure requirements</s-list-item>
+            <s-list-item>No managing of rate limit throttles</s-list-item>
+            <s-list-item>No pagination logic</s-list-item>
+          </s-unordered-list>
+          <s-banner tone="info">
+            <s-paragraph>
+              For data synchronization use cases,{" "}
+              <s-link href="https://shopify.dev/docs/apps/build/webhooks#apis-for-continuous-polling-vs-webhooks-for-events-data" target="_blank">
+                webhooks should be used instead of continuous polling
+              </s-link>
+              .
+            </s-paragraph>
+          </s-banner>
         </s-stack>
       </s-section>
 
@@ -181,9 +207,9 @@ export default function Landing() {
               tone="info"
               badge="Write"
               heading="Bulk Mutations"
-              tagline="Create products at scale. Race parallel productCreate calls against a single bulk mutation."
+              tagline="Create products at scale. Compare parallel productCreate calls against a single bulk mutation."
               ctaHref="/app/run?type=mutations"
-              ctaLabel="Run mutation benchmark"
+              ctaLabel="Run mutation test"
               disabled={mutationDisabled}
               disabledReason={mutationDisabledReason}
               resumeHref={mutationResumeHref}
@@ -197,7 +223,7 @@ export default function Landing() {
               heading="Bulk Queries"
               tagline="Export your full catalog. Compare paginated reads against a streamed bulk export."
               ctaHref="/app/run?type=queries"
-              ctaLabel="Run query benchmark"
+              ctaLabel="Run query test"
               disabled={queryDisabled}
               disabledReason={queryDisabledReason}
               resumeHref={queryResumeHref}
@@ -210,7 +236,7 @@ export default function Landing() {
       <s-section>
         <s-stack direction="inline" gap="base" align-items="center">
           <s-text color="subdued">
-            Already run some benchmarks?
+            Already run some tests?
           </s-text>
           <s-button variant="tertiary" href="/app/benchmarks">
             View history

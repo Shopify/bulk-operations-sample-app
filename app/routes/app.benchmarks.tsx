@@ -61,11 +61,11 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     // exposed this button gets flagged.
     const bm = await getBenchmarkById(benchmarkId);
     if (!bm) {
-      return data({ error: "Benchmark not found" }, { status: 404 });
+      return data({ error: "Test not found" }, { status: 404 });
     }
     if (bm.type === "queries") {
       return data(
-        { error: "Query benchmarks don't create products — nothing to clean up." },
+        { error: "Query tests don't create products — nothing to clean up." },
         { status: 400 },
       );
     }
@@ -550,14 +550,14 @@ export default function BenchmarksPage() {
 
   if (benchmarks.length === 0) {
     return (
-      <s-page heading="Benchmark History">
+      <s-page heading="Test History">
         <s-section>
           <s-empty-state
-            heading="No benchmarks yet"
-            body="Run your first benchmark to compare Sync API vs Bulk Operations performance."
+            heading="No tests yet"
+            body="Run your first test to compare Sync API vs Bulk Operations performance."
           >
             <s-button href="/app" variant="primary">
-              Run a Benchmark
+              Run a Test
             </s-button>
           </s-empty-state>
         </s-section>
@@ -571,10 +571,10 @@ export default function BenchmarksPage() {
   }
 
   return (
-    <s-page heading="Benchmark History">
+    <s-page heading="Test History">
       <s-section>
         <s-paragraph>
-          Every benchmark run is saved here. <s-text type="strong">Clean up</s-text>{" "}
+          Every test run is saved here. <s-text type="strong">Clean up</s-text>{" "}
           bulk-deletes the products a run created;{" "}
           <s-text type="strong">Delete</s-text> removes the history row itself.
         </s-paragraph>
