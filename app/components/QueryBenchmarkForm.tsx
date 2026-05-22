@@ -4,8 +4,6 @@ import {
   PRODUCTS_BULK_QUERY,
   PRODUCTS_PAGINATED_QUERY,
 } from "../lib/graphql/mutations";
-import { BenchmarkTypeToggle } from "./BenchmarkTypeToggle";
-
 // Lazy-loaded so prism-react-renderer (~136 KB) isn't blocking the form's
 // first render. The preview only lives at the bottom of the page.
 const QueryPreview = lazy(() =>
@@ -61,7 +59,6 @@ export function QueryBenchmarkForm({
 }: QueryBenchmarkFormProps) {
   return (
     <>
-      <BenchmarkTypeToggle benchmarkType="queries" />
       <s-section heading="Test Configuration">
         <s-paragraph>
           Export every product in your store using both the{" "}

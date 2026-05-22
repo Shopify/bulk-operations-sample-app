@@ -1,7 +1,6 @@
 import { useState, useCallback, useMemo, lazy, Suspense } from "react";
 import {
   MAX_BULK_OPS,
-  BULK_FULL_PARALLELISM_THRESHOLD,
   BULK_MAX_BYTES_PER_CHUNK,
   VARIANTS_PER_PRODUCT_CHOICES,
   recommendedOperationsCount,
@@ -12,8 +11,6 @@ import {
   PRODUCT_CREATE,
   PRODUCT_CREATE_BULK_MUTATION,
 } from "../lib/graphql/mutations";
-import { BenchmarkTypeToggle } from "./BenchmarkTypeToggle";
-
 // Lazy-loaded so prism-react-renderer (~136 KB of JS + embedded themes and
 // language defs) isn't blocking the form's first render. The preview only
 // lives at the bottom of the page — users see the inputs immediately and
@@ -175,7 +172,6 @@ export function MutationBenchmarkForm({
 }: MutationBenchmarkFormProps) {
   const [productCount, setProductCount] = useState(50_000);
   const [variantsPerProduct, setVariantsPerProduct] = useState(3);
-  const [operationsOverride, setOperationsOverride] = useState<number | null>(null);
   const [autoCleanup, setAutoCleanup] = useState(false);
 
   const recommendedOps = useMemo(
@@ -183,25 +179,14 @@ export function MutationBenchmarkForm({
     [productCount],
   );
 
-  // Effective ops: use override if set, else recommendation. When the
-  // recommendation is already at the max, hide the slider — there's nothing
-  // useful to override.
-  const showSlider = productCount < BULK_FULL_PARALLELISM_THRESHOLD;
-  const effectiveOps = showSlider
-    ? (operationsOverride ?? recommendedOps)
-    : MAX_BULK_OPS;
-
-  const perOp = Math.ceil(productCount / effectiveOps);
-  const recommendedPerOp = Math.ceil(productCount / recommendedOps);
-
   // Real plan the server will execute. For large runs, the file-size cap
-  // forces more chunks than `effectiveOps` (e.g. 500k products against the
-  // 95 MB packing target produces ~20 chunks regardless of the slider).
-  // We render this plan in the preview box so the user isn't surprised when
-  // they see 20 ops on the progress page after picking "5".
+  // forces more chunks than `recommendedOps` (e.g. 500k products against
+  // the 95 MB packing target produces ~20 chunks regardless). We render
+  // this plan in the preview box so the user isn't surprised when they see
+  // 20 ops on the progress page.
   const plan = useMemo(
-    () => planBenchmarkChunks(productCount, variantsPerProduct, effectiveOps),
-    [productCount, variantsPerProduct, effectiveOps],
+    () => planBenchmarkChunks(productCount, variantsPerProduct, recommendedOps),
+    [productCount, variantsPerProduct, recommendedOps],
   );
   const totalOps = plan.chunks.length;
   const concurrentOps = Math.min(MAX_BULK_OPS, totalOps);
@@ -209,33 +194,21 @@ export function MutationBenchmarkForm({
   const avgPerOpBytes = totalOps > 0 ? plan.estimatedTotalBytes / totalOps : 0;
   const avgPerOpProducts =
     totalOps > 0 ? Math.ceil(productCount / totalOps) : 0;
-  // "File-size split": the file-size cap forced more ops than the user (or
-  // recommendation) would have picked. Worth flagging because otherwise
-  // the slider can look like it has no effect.
-  const fileSizeDriven = totalOps > effectiveOps;
+  // "File-size split": the file-size cap forced more ops than the
+  // recommendation called for. Flagged with a badge in the plan preview.
+  const fileSizeDriven = totalOps > recommendedOps;
 
   const handleRun = useCallback(() => {
-    onSubmit(productCount, variantsPerProduct, effectiveOps, autoCleanup);
-  }, [onSubmit, productCount, variantsPerProduct, effectiveOps, autoCleanup]);
+    onSubmit(productCount, variantsPerProduct, recommendedOps, autoCleanup);
+  }, [onSubmit, productCount, variantsPerProduct, recommendedOps, autoCleanup]);
 
   return (
     <>
-      <BenchmarkTypeToggle benchmarkType="mutations" />
       <s-section heading="Test Configuration">
         <s-paragraph>
           Create products using both the <s-text type="strong">Synchronous GraphQL API</s-text> and{" "}
           <s-text type="strong">Bulk Operations API</s-text> simultaneously, then compare
-          performance in real time. Products are created as drafts and stamped
-          with two tags — a shared{" "}
-          <span style={{ display: "inline-flex", verticalAlign: "middle" }}>
-            <s-badge>benchmark-test</s-badge>
-          </span>{" "}
-          tag plus a unique per-run tag like{" "}
-          <span style={{ display: "inline-flex", verticalAlign: "middle" }}>
-            <s-badge>benchmark-abc12345</s-badge>
-          </span>{" "}
-          — so cleanup can find every product this run created, even if you
-          cancel mid-flight.
+          performance in real time.
         </s-paragraph>
 
         <s-stack direction="inline" gap="base" align-items="end">
@@ -248,12 +221,7 @@ export function MutationBenchmarkForm({
               step={25}
               onInput={(e: any) => {
                 const val = parseInt(e.target?.value, 10);
-                if (!isNaN(val) && val >= 1) {
-                  setProductCount(val);
-                  // Reset override whenever the product count changes so the
-                  // recommendation re-applies by default.
-                  setOperationsOverride(null);
-                }
+                if (!isNaN(val) && val >= 1) setProductCount(val);
               }}
             />
           </div>
@@ -281,90 +249,11 @@ export function MutationBenchmarkForm({
           </div>
         </s-stack>
 
-        <s-box padding="base" background="subdued" border-radius="base">
-          <s-stack direction="block" gap="base">
-            <s-stack direction="inline" gap="base" align-items="center">
-              <s-text type="strong">Concurrent bulk operations</s-text>
-              <s-badge tone={operationsOverride === null ? "success" : "info"}>
-                {operationsOverride === null ? "Recommended" : "Overridden"}
-              </s-badge>
-            </s-stack>
-
-            {showSlider ? (
-              <>
-                <s-stack direction="inline" gap="base" align-items="center">
-                  <div style={{ flex: 1 }}>
-                    <input
-                      type="range"
-                      min={1}
-                      max={MAX_BULK_OPS}
-                      step={1}
-                      value={effectiveOps}
-                      onChange={(e) => {
-                        const val = parseInt(e.target.value, 10);
-                        // If the user slides back to the recommendation, clear
-                        // the override flag so the badge reads "Recommended".
-                        setOperationsOverride(val === recommendedOps ? null : val);
-                      }}
-                      style={{ width: "100%" }}
-                      aria-label="Number of concurrent bulk operations"
-                    />
-                  </div>
-                  <div style={{ minWidth: "72px", textAlign: "right" }}>
-                    <s-text type="strong">
-                      {effectiveOps} op{effectiveOps === 1 ? "" : "s"}
-                    </s-text>
-                  </div>
-                  {operationsOverride !== null && (
-                    <s-button
-                      variant="tertiary"
-                      onClick={() => setOperationsOverride(null)}
-                    >
-                      Reset
-                    </s-button>
-                  )}
-                </s-stack>
-
-                <s-text color="subdued">
-                  <s-text type="strong">Recommended: {recommendedOps} operation{recommendedOps === 1 ? "" : "s"}</s-text>{" "}
-                  (~{recommendedPerOp.toLocaleString()} products per operation)
-                </s-text>
-
-                {operationsOverride !== null && operationsOverride !== recommendedOps && (
-                  <s-stack direction="inline" gap="small-200" align-items="center">
-                    <s-badge tone="warning">Likely slower</s-badge>
-                    <s-text color="subdued">
-                      Your choice: {effectiveOps} operation{effectiveOps === 1 ? "" : "s"} of{" "}
-                      ~{perOp.toLocaleString()} products each
-                    </s-text>
-                  </s-stack>
-                )}
-              </>
-            ) : (
-              <s-text color="subdued">
-                <s-text type="strong">Using all {MAX_BULK_OPS} operations</s-text>{" "}
-                (~{perOp.toLocaleString()} products each). This is the maximum Shopify allows
-                to run in parallel for an app, and at this batch size it's the fastest option.
-              </s-text>
-            )}
-
-            <s-divider />
-
-            <s-text color="subdued">
-              <s-text type="strong">Why this number?</s-text> Shopify can run a handful of bulk
-              operations in parallel for an app, but there's a sweet spot for how to split
-              the work. Using too few operations leaves parallelism on the table; splitting
-              into too many small batches adds coordination overhead and each batch ends up
-              processing a smaller share of work internally. The recommendation balances both
-              for the product count you entered — you can still override it to compare.
-            </s-text>
-          </s-stack>
-        </s-box>
-
-        {/* Bulk operation plan — derived from the inputs and slider above.
-            This is the source of truth for what will actually happen on the
-            server: the slider influences this plan but doesn't always win
-            (the file-size cap can force more ops). */}
+        {/* Bulk operation plan — derived from the inputs above. The file-size
+            cap can push the planner past the recommended op count (flagged
+            with a "File-size split" badge), but the recommendation is the
+            starting point. */}
+        <div style={{ marginTop: "16px" }} />
         <s-box padding="base" background="subdued" border-radius="base">
           <s-stack direction="block" gap="base">
             <s-stack direction="inline" gap="small-200" align-items="center">
@@ -427,34 +316,27 @@ export function MutationBenchmarkForm({
                   automatically as earlier ops finish.
                 </>
               )}
-              {fileSizeDriven && queuedOps === 0 && (
-                <>
-                  {" "}Your selected {effectiveOps} op
-                  {effectiveOps === 1 ? "" : "s"} would have exceeded the
-                  per-file cap, so the planner bumped it up to {totalOps}.
-                </>
-              )}
             </s-text>
           </s-stack>
         </s-box>
 
-        <s-box padding="base" background="subdued" border-radius="base">
-          <s-stack direction="block" gap="small-200">
-            <s-checkbox
-              label="Auto-delete products when test completes"
-              checked={autoCleanup || undefined}
-              onChange={(e: any) => setAutoCleanup(!!e.target?.checked)}
-            />
+        <s-divider />
+
+        <div>
+          <s-checkbox
+            label="Auto-delete products when test completes"
+            checked={autoCleanup || undefined}
+            onChange={(e: any) => setAutoCleanup(!!e.target?.checked)}
+          />
+          <div style={{ paddingLeft: "28px", marginTop: "-4px" }}>
             <s-text color="subdued">
-              When enabled, a background bulk operation will delete every
-              product created by this test (sync + bulk) once the run
-              finishes. You can also trigger cleanup later from the
-              <s-link href="/app/benchmarks"> Test History</s-link> page.
+              You can also clean up later from{" "}
+              <s-link href="/app/benchmarks">Test History</s-link>.
             </s-text>
-          </s-stack>
-        </s-box>
+          </div>
+        </div>
 
-        <div style={{ marginTop: "8px" }}>
+        <div style={{ marginTop: "24px" }}>
           <s-button
             variant="primary"
             onClick={handleRun}
@@ -467,130 +349,121 @@ export function MutationBenchmarkForm({
       </s-section>
 
       <s-section heading="How it works">
-        <s-stack direction="block" gap="base">
-          <s-box padding="base" background="subdued" border-radius="base">
-            <s-stack direction="block" gap="base">
-              <s-stack direction="inline" gap="base" align-items="center">
-                <s-badge tone="info">Sync API</s-badge>
-                <s-text>Fires parallel <code>productCreate</code> mutations with adaptive
-                concurrency aimed at the full point budget per second (measured from{" "}
-                <code>actualQueryCost</code> in each response). Starts at 80 concurrent requests.</s-text>
-              </s-stack>
-              <s-divider />
-              <s-stack direction="inline" gap="base" align-items="center">
-                <s-badge tone="success">Bulk API</s-badge>
-                <s-text>
-                  Uploads a JSONL file, then runs <code>bulkOperationRunMutation</code>.
-                  Bypasses rate limits — Shopify processes the entire batch server-side.
-                  This run will fire{" "}
-                  <s-text type="strong">
-                    {totalOps} bulk operation{totalOps === 1 ? "" : "s"}
-                  </s-text>
-                  {" "}of ~{avgPerOpProducts.toLocaleString()} products each
-                  {queuedOps > 0
-                    ? ` (${concurrentOps} in parallel, ${queuedOps} queued)`
-                    : totalOps > 1
-                      ? " (all in parallel)"
-                      : ""}
-                  . See the plan preview above for the exact split.
-                </s-text>
-              </s-stack>
-            </s-stack>
-          </s-box>
-        </s-stack>
-
-        <div style={{ marginTop: "16px" }}>
-          <Suspense fallback={<QueryPreviewSkeleton />}>
-            <QueryPreview
-              heading="GraphQL operations we'll run"
-              blocks={[
-                {
-                  label: "Sync",
-                  tone: "info",
-                  caption: (
-                    <>
+        <Suspense fallback={<QueryPreviewSkeleton />}>
+          <QueryPreview
+            blocks={[
+              {
+                label: "Bulk Operations API",
+                tone: "success",
+                caption: (
+                  <>
+                    <div style={{ marginBottom: "8px" }}>
+                      Uploads a JSONL file, then runs{" "}
+                      <code>bulkOperationRunMutation</code>. Bypasses rate
+                      limits — Shopify processes the entire batch server-side.
+                      This run will fire{" "}
+                      <strong>
+                        {totalOps} bulk operation{totalOps === 1 ? "" : "s"}
+                      </strong>
+                      {" "}of ~{avgPerOpProducts.toLocaleString()} products each
+                      {queuedOps > 0
+                        ? ` (${concurrentOps} in parallel, ${queuedOps} queued)`
+                        : totalOps > 1
+                          ? " (all in parallel)"
+                          : ""}
+                      .
+                    </div>
+                    <div>
+                      Three steps: (1) <code>stagedUploadsCreate</code> to
+                      reserve a signed upload URL, (2) <code>POST</code> the
+                      JSONL file to that URL, (3){" "}
+                      <code>bulkOperationRunMutation</code> pointing at the
+                      uploaded path — Shopify replays the mutation server side,
+                      once per JSONL line.
+                    </div>
+                  </>
+                ),
+                samples: [
+                  {
+                    label: "Outer mutation",
+                    language: "graphql",
+                    caption: (
+                      <>
+                        What we send to <code>admin.graphql(...)</code> after
+                        the JSONL upload finishes.
+                      </>
+                    ),
+                    code: BULK_OPERATION_RUN_MUTATION,
+                  },
+                  {
+                    label: "Variables",
+                    language: "json",
+                    caption: (
+                      <>
+                        The <code>mutation</code> string (shown below) plus
+                        the staged upload path we got from{" "}
+                        <code>stagedUploadsCreate</code>.
+                      </>
+                    ),
+                    code: BULK_MUTATION_VARS,
+                  },
+                  {
+                    label: "Mutation string we send as the `mutation` argument",
+                    language: "graphql",
+                    code: PRODUCT_CREATE_BULK_MUTATION,
+                  },
+                  {
+                    label: "JSONL file uploaded to the staged path",
+                    language: "json",
+                    caption: (
+                      <>
+                        One JSON line per product — Shopify runs the mutation
+                        above once for each line, using the object as <code>$input</code>.
+                      </>
+                    ),
+                    code: BULK_MUTATION_JSONL_SAMPLE,
+                  },
+                ],
+              },
+              {
+                label: "Synchronous GraphQL API",
+                tone: "info",
+                caption: (
+                  <>
+                    <div style={{ marginBottom: "8px" }}>
+                      Fires parallel <code>productCreate</code> mutations with
+                      adaptive concurrency aimed at the full point budget per
+                      second (measured from <code>actualQueryCost</code> in
+                      each response). Starts at 80 concurrent requests.
+                    </div>
+                    <div>
                       Called once per product from the server:{" "}
                       <code>{`admin.graphql(query, { variables: { product } })`}</code>
-                    </>
-                  ),
-                  samples: [
-                    {
-                      label: "Mutation",
-                      language: "graphql",
-                      code: PRODUCT_CREATE,
-                    },
-                    {
-                      label: "Variables (one example product)",
-                      language: "json",
-                      caption: (
-                        <>
-                          The generator produces a unique payload per product
-                          with 11 metafields, full SEO, and up to 100 variants.
-                        </>
-                      ),
-                      code: PRODUCT_CREATE_SAMPLE_VARS,
-                    },
-                  ],
-                },
-                {
-                  label: "Bulk",
-                  tone: "success",
-                  caption: (
-                    <>
-                      Three steps: (1){" "}
-                      <code>stagedUploadsCreate</code> to reserve a signed
-                      upload URL, (2) <code>POST</code> the JSONL file to that
-                      URL, (3) <code>bulkOperationRunMutation</code> pointing at
-                      the uploaded path — Shopify replays the mutation server
-                      side, once per JSONL line.
-                    </>
-                  ),
-                  samples: [
-                    {
-                      label: "Outer mutation",
-                      language: "graphql",
-                      caption: (
-                        <>
-                          What we send to <code>admin.graphql(...)</code> after
-                          the JSONL upload finishes.
-                        </>
-                      ),
-                      code: BULK_OPERATION_RUN_MUTATION,
-                    },
-                    {
-                      label: "Variables",
-                      language: "json",
-                      caption: (
-                        <>
-                          The <code>mutation</code> string (shown below) plus
-                          the staged upload path we got from{" "}
-                          <code>stagedUploadsCreate</code>.
-                        </>
-                      ),
-                      code: BULK_MUTATION_VARS,
-                    },
-                    {
-                      label: "Mutation string we send as the `mutation` argument",
-                      language: "graphql",
-                      code: PRODUCT_CREATE_BULK_MUTATION,
-                    },
-                    {
-                      label: "JSONL file uploaded to the staged path",
-                      language: "json",
-                      caption: (
-                        <>
-                          One JSON line per product — Shopify runs the mutation
-                          above once for each line, using the object as <code>$input</code>.
-                        </>
-                      ),
-                      code: BULK_MUTATION_JSONL_SAMPLE,
-                    },
-                  ],
-                },
-              ]}
-            />
-          </Suspense>
-        </div>
+                    </div>
+                  </>
+                ),
+                samples: [
+                  {
+                    label: "Mutation",
+                    language: "graphql",
+                    code: PRODUCT_CREATE,
+                  },
+                  {
+                    label: "Variables (one example product)",
+                    language: "json",
+                    caption: (
+                      <>
+                        The generator produces a unique payload per product
+                        with 11 metafields, full SEO, and up to 100 variants.
+                      </>
+                    ),
+                    code: PRODUCT_CREATE_SAMPLE_VARS,
+                  },
+                ],
+              },
+            ]}
+          />
+        </Suspense>
       </s-section>
     </>
   );
