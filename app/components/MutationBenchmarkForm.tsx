@@ -294,29 +294,6 @@ export function MutationBenchmarkForm({
                 hint={`~${formatBytes(avgPerOpBytes)} JSONL`}
               />
             </div>
-            <s-text color="subdued">
-              Each file is packed as full as possible up to{" "}
-              <s-text type="strong">
-                {formatBytes(BULK_MAX_BYTES_PER_CHUNK)}
-              </s-text>
-              {" "}— a small safety margin under Shopify's hard{" "}
-              {formatBytes(SHOPIFY_BULK_FILE_LIMIT_BYTES)} per-operation
-              cap.
-              {totalOps > 1 && (
-                <>
-                  {" "}Splitting into {totalOps} files keeps every upload
-                  under the cap while letting Shopify run up to{" "}
-                  {MAX_BULK_OPS} of them in parallel.
-                </>
-              )}
-              {queuedOps > 0 && (
-                <>
-                  {" "}The first {concurrentOps} start immediately;
-                  the remaining {queuedOps} are generated and uploaded
-                  automatically as earlier ops finish.
-                </>
-              )}
-            </s-text>
           </s-stack>
         </s-box>
 
@@ -372,6 +349,29 @@ export function MutationBenchmarkForm({
                           ? " (all in parallel)"
                           : ""}
                       .
+                    </div>
+                    <div style={{ marginBottom: "8px" }}>
+                      Each file is packed as full as possible up to{" "}
+                      <s-text type="strong">
+                        {formatBytes(BULK_MAX_BYTES_PER_CHUNK)}
+                      </s-text>
+                      {" "}— a small safety margin under Shopify's hard{" "}
+                      {formatBytes(SHOPIFY_BULK_FILE_LIMIT_BYTES)} per-operation
+                      cap.
+                      {totalOps > 1 && (
+                        <>
+                          {" "}Splitting into {totalOps} files keeps every upload
+                          under the cap while letting Shopify run up to{" "}
+                          {MAX_BULK_OPS} of them in parallel.
+                        </>
+                      )}
+                      {queuedOps > 0 && (
+                        <>
+                          {" "}The first {concurrentOps} start immediately;
+                          the remaining {queuedOps} are generated and uploaded
+                          automatically as earlier ops finish.
+                        </>
+                      )}
                     </div>
                     <div>
                       Three steps: (1) <code>stagedUploadsCreate</code> to
