@@ -177,6 +177,8 @@ export async function completeBenchmark(state: BenchmarkState) {
       bulkError: state.bulk.error ?? null,
       bulkOperationCount: state.bulk.operations.length,
       bulkOperations: JSON.stringify(state.bulk.operations),
+      bulkUserErrors: state.bulk.userErrors ?? 0,
+      bulkUserErrorMessages: JSON.stringify(state.bulk.userErrorSamples ?? []),
       timeline: JSON.stringify(state.timeline),
       winner,
       speedup: Math.round(speedup * 100) / 100,

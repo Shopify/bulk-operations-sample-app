@@ -46,6 +46,15 @@ interface BenchmarkResultsData {
       shopifyCreatedAt?: string;
       shopifyCompletedAt?: string;
     }>;
+    /**
+     * JSONL rows the bulk op marked COMPLETED but whose `productCreate` came
+     * back with non-empty `userErrors` (e.g. handle collisions). Subtracted
+     * from `completed` so the count reflects rows that actually produced
+     * a product.
+     */
+    userErrors?: number;
+    /** Up to 5 deduplicated userError messages for surfacing in the UI. */
+    userErrorSamples?: string[];
   };
   timeline: Array<{
     timestamp: number;
@@ -151,6 +160,26 @@ export function BenchmarkResults({ data, onReset, onReplay }: BenchmarkResultsPr
           </s-paragraph>
         </s-banner>
       ) : null}
+
+      {data.bulk.userErrors !== undefined && data.bulk.userErrors > 0 && (
+        // Bulk op was COMPLETED by Shopify but some rows had userErrors on
+        // their productCreate (e.g. handle collisions). Surfaced because
+        // `bulk.completed` would otherwise have hidden them.
+        <s-banner tone="warning" heading={`${data.bulk.userErrors} bulk row${data.bulk.userErrors === 1 ? "" : "s"} rejected by Shopify`}>
+          <s-paragraph>
+            The bulk operation reported COMPLETED, but {data.bulk.userErrors}{" "}
+            of its rows came back with non-empty <code>userErrors</code> — so
+            those products were never created. The bulk count below has been
+            adjusted to reflect actual creations.
+          </s-paragraph>
+          {data.bulk.userErrorSamples && data.bulk.userErrorSamples.length > 0 && (
+            <s-paragraph>
+              <s-text type="strong">Error{data.bulk.userErrorSamples.length === 1 ? "" : "s"}:</s-text>{" "}
+              {data.bulk.userErrorSamples.join(" · ")}
+            </s-paragraph>
+          )}
+        </s-banner>
+      )}
 
       <s-section heading="Results">
         <s-table variant="auto">
