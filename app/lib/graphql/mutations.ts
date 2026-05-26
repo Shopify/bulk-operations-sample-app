@@ -19,8 +19,8 @@
  * indentation levels and made the rendered block look jagged.
  */
 export const PRODUCTS_PAGINATED_QUERY = `#graphql
-  query paginatedProducts($first: Int!, $after: String) {
-    products(first: $first, after: $after) {
+  query paginatedProducts($first: Int!, $after: String, $query: String, $includeVariants: Boolean!) {
+    products(first: $first, after: $after, query: $query) {
       edges {
         cursor
         node {
@@ -38,7 +38,7 @@ export const PRODUCTS_PAGINATED_QUERY = `#graphql
           seo { title description }
           options { id name position values }
           metafields(first: 20) { edges { node { namespace key type value } } }
-          variants(first: 100) {
+          variants(first: 100) @include(if: $includeVariants) {
             edges {
               node {
                 id
@@ -69,15 +69,48 @@ export const PRODUCTS_PAGINATED_QUERY = `#graphql
   }
 `;
 
+const VARIANTS_BLOCK = `        variants(first: 100) {
+          edges {
+            node {
+              id
+              title
+              sku
+              barcode
+              price
+              compareAtPrice
+              position
+              availableForSale
+              inventoryQuantity
+              selectedOptions { name value }
+            }
+          }
+        }
+`;
+
 /**
- * Bulk query equivalent of {@link PRODUCTS_PAGINATED_QUERY}. Passed as the
- * `query` argument to `bulkOperationRunQuery`. Bulk queries don't support
- * pagination args — Shopify walks the whole connection server-side, so we
- * drop `first`/`after`. Nested connections are emitted as separate JSONL
- * lines with `__parentId`.
+ * Builds the bulk query passed as the `query` argument to
+ * `bulkOperationRunQuery`. Bulk queries don't support pagination args —
+ * Shopify walks the whole connection server-side and emits nested
+ * connections as separate JSONL lines with `__parentId`.
+ *
+ * Options:
+ * - `tagFilter`: optional tag value. When provided, the `products` connection
+ *   is filtered to `tag:'<value>'`. Bulk query syntax requires the filter as
+ *   an inline argument since the outer mutation only accepts a query string.
+ * - `includeVariants`: when false, the heavy `variants(first: 100)` block is
+ *   omitted. Cuts payload roughly in half for product-only exports.
  */
-export const PRODUCTS_BULK_QUERY = `{
-  products {
+export function buildProductsBulkQuery({
+  tagFilter,
+  includeVariants,
+}: {
+  tagFilter?: string;
+  includeVariants: boolean;
+}): string {
+  const filter = tagFilter ? `(query: "tag:'${tagFilter}'")` : "";
+  const variants = includeVariants ? VARIANTS_BLOCK : "";
+  return `{
+  products${filter} {
     edges {
       node {
         id
@@ -94,23 +127,7 @@ export const PRODUCTS_BULK_QUERY = `{
         seo { title description }
         options { id name position values }
         metafields(first: 20) { edges { node { namespace key type value } } }
-        variants(first: 100) {
-          edges {
-            node {
-              id
-              title
-              sku
-              barcode
-              price
-              compareAtPrice
-              position
-              availableForSale
-              inventoryQuantity
-              selectedOptions { name value }
-            }
-          }
-        }
-        media(first: 10) {
+${variants}        media(first: 10) {
           edges {
             node {
               id
@@ -122,6 +139,10 @@ export const PRODUCTS_BULK_QUERY = `{
     }
   }
 }`;
+}
+
+/** Default bulk query — all products, with variants. Used by the preview. */
+export const PRODUCTS_BULK_QUERY = buildProductsBulkQuery({ includeVariants: true });
 
 /**
  * Lightweight count query used to seed the sync pagination runner with a
@@ -137,8 +158,8 @@ export const PRODUCTS_BULK_QUERY = `{
  * accurate total is worth it.
  */
 export const PRODUCTS_COUNT_QUERY = `#graphql
-  query productsCount {
-    productsCount(limit: null) { count }
+  query productsCount($query: String) {
+    productsCount(limit: null, query: $query) { count }
   }
 `;
 

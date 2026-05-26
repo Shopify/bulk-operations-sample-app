@@ -102,8 +102,8 @@ const PRODUCT_CREATE_SAMPLE_VARS = JSON.stringify(
       vendor: "StrideForce Athletics",
       productType: "Running Shoes",
       tags: [
-        "benchmark-test",
-        "benchmark-demo",
+        "bulk-ops-test",
+        "bulk-ops-demo",
         "running-shoes",
         "lightweight",
         "spring-2026",

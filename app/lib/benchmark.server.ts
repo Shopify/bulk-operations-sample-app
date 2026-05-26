@@ -16,8 +16,8 @@ import {
   BULK_OPERATION_CANCEL,
   BULK_OPERATION_RUN_QUERY,
   PRODUCTS_PAGINATED_QUERY,
-  PRODUCTS_BULK_QUERY,
   PRODUCTS_COUNT_QUERY,
+  buildProductsBulkQuery,
 } from "./graphql/mutations";
 import {
   MAX_BULK_OPS,
@@ -90,10 +90,21 @@ export interface BenchmarkState {
   id: string;
   /** Which kind of benchmark this state represents. */
   type: BenchmarkType;
-  /** Short tag applied to every product created in this run, e.g. `benchmark-a1b2c3`. */
+  /** Short tag applied to every product created in this run, e.g. `bulk-ops-test-a1b2c3`. */
   productTag: string;
   /** If true, auto-trigger cleanup once the benchmark completes. */
   autoCleanup: boolean;
+  /**
+   * Query-only: tag the runner filters to (e.g. `bulk-ops-test-abc12345`). When
+   * unset/empty the runner exports every product. Surfaced through the poll
+   * endpoint so the progress view can echo the user's selection.
+   */
+  queryFilterTag?: string;
+  /**
+   * Query-only: whether the variants block was included in the field
+   * selection. Defaults to true; only meaningful for queries.
+   */
+  queryIncludeVariants?: boolean;
   /**
    * Set by the cancel endpoint. Background workers (sync runner, bulk poll
    * loop, queue-filler) check this at every safe pause point and exit
@@ -271,7 +282,7 @@ export function createBenchmark(
   const now = Date.now();
   // Short deterministic tag based on the id — used to tag every product for
   // safety-net recovery if we lose the in-memory ID list (crash, legacy data).
-  const productTag = `benchmark-${id.split("-")[0]}`;
+  const productTag = `bulk-ops-test-${id.split("-")[0]}`;
 
   const state: BenchmarkState = {
     id,
@@ -1505,9 +1516,14 @@ export async function pollBulkBenchmarks(
  * Best-effort preflight: ask Shopify how many products exist so the UI can
  * render a real progress bar. Falls back to 0 (indeterminate) on failure.
  */
-export async function fetchProductsCount(admin: AdminGraphQL): Promise<number> {
+export async function fetchProductsCount(
+  admin: AdminGraphQL,
+  tagFilter?: string,
+): Promise<number> {
   try {
-    const resp = await admin.graphql(PRODUCTS_COUNT_QUERY);
+    const resp = await admin.graphql(PRODUCTS_COUNT_QUERY, {
+      variables: { query: tagFilter ? `tag:'${tagFilter}'` : null },
+    });
     const json: any = await resp.json();
     const count = json?.data?.productsCount?.count;
     return typeof count === "number" ? count : 0;
@@ -1528,6 +1544,7 @@ export async function runSyncQueryBenchmark(
   admin: AdminGraphQL,
   benchmarkId: string,
   pageSize: number,
+  options: { tagFilter?: string; includeVariants: boolean } = { includeVariants: true },
 ) {
   const state = getBenchmark(benchmarkId);
   if (!state) return;
@@ -1563,7 +1580,12 @@ export async function runSyncQueryBenchmark(
       const requestStart = Date.now();
       try {
         const response = await admin.graphql(PRODUCTS_PAGINATED_QUERY, {
-          variables: { first: pageSize, after: cursor },
+          variables: {
+            first: pageSize,
+            after: cursor,
+            query: options.tagFilter ? `tag:'${options.tagFilter}'` : null,
+            includeVariants: options.includeVariants,
+          },
         });
         const latencyMs = Date.now() - requestStart;
         const json: any = await response.json();
@@ -1672,6 +1694,7 @@ export async function runSyncQueryBenchmark(
 export async function prepareBulkQueryBenchmark(
   admin: AdminGraphQL,
   benchmarkId: string,
+  options: { tagFilter?: string; includeVariants: boolean } = { includeVariants: true },
 ): Promise<boolean> {
   const state = getBenchmark(benchmarkId);
   if (!state) return false;
@@ -1685,7 +1708,12 @@ export async function prepareBulkQueryBenchmark(
     // Submit the bulk query.
     state.bulk.status = "STARTING";
     const startResp = await admin.graphql(BULK_OPERATION_RUN_QUERY, {
-      variables: { query: PRODUCTS_BULK_QUERY },
+      variables: {
+        query: buildProductsBulkQuery({
+          tagFilter: options.tagFilter,
+          includeVariants: options.includeVariants,
+        }),
+      },
     });
     const startJson: any = await startResp.json();
     const op = startJson?.data?.bulkOperationRunQuery?.bulkOperation;

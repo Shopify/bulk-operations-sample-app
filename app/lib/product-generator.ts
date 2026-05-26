@@ -506,7 +506,7 @@ function generateProduct(
   const useCaseTags = sampleN(category.useCases, 2, index);
   const seasonTags = sampleN(category.seasons, 1, index);
   const tags = [
-    "benchmark-test",
+    "bulk-ops-test",
     ...(extraTag ? [extraTag] : []),
     slug(category.type),
     slug(adjective),

@@ -106,11 +106,16 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   if (benchmarkType === "queries") {
     const rawPageSize = parseInt(formData.get("queryPageSize") as string, 10) || 250;
     const queryPageSize = Math.min(250, Math.max(1, rawPageSize));
+    const rawTag = formData.get("productTag");
+    const productTagFilter =
+      typeof rawTag === "string" && rawTag.length > 0 ? rawTag : undefined;
+    const includeVariants = formData.get("includeVariants") !== "false";
 
-    // Preflight: fetch total products count so the UI can render a real
-    // progress bar immediately. If the call fails we fall back to 0 and
-    // the runner promotes `completed` into `total` as it discovers pages.
-    const totalProducts = await fetchProductsCount(backgroundAdmin);
+    // Preflight: fetch products count so the UI can render a real progress
+    // bar immediately. Scoped to the selected tag (or all products when no
+    // tag is set). On failure we fall back to 0 and the runner promotes
+    // `completed` into `total` as it discovers pages.
+    const totalProducts = await fetchProductsCount(backgroundAdmin, productTagFilter);
     const benchmark = createBenchmark(
       {
         productCount: totalProducts,
@@ -125,6 +130,10 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     // the UI can render progress immediately.
     benchmark.bulk.total = totalProducts;
     benchmark.sync.total = totalProducts;
+    // Persist the query selections on the in-memory state so the poll
+    // endpoint can surface them and the progress view can echo them back.
+    benchmark.queryFilterTag = productTagFilter;
+    benchmark.queryIncludeVariants = includeVariants;
     try {
       await createRunningBenchmark(benchmark);
     } catch (err) {
@@ -154,13 +163,17 @@ export const action = async ({ request }: ActionFunctionArgs) => {
         // bulkOperationRunQuery round-trip and the UI shows a lopsided
         // "Sync 3000 products · Bulk PREPARING" race. Mirrors the mutation
         // path's prepare-then-reset-clocks-then-race flow.
-        const ok = await prepareBulkQueryBenchmark(backgroundAdmin, benchmark.id);
+        const ok = await prepareBulkQueryBenchmark(backgroundAdmin, benchmark.id, {
+          tagFilter: productTagFilter,
+          includeVariants,
+        });
         if (!ok) {
           console.error("[bulk-query] Submission failed — running sync only");
           await runSyncQueryBenchmark(
             backgroundAdmin,
             benchmark.id,
             queryPageSize,
+            { tagFilter: productTagFilter, includeVariants },
           );
         } else {
           // Reset all clocks so the race starts now that bulk is running.
@@ -176,7 +189,10 @@ export const action = async ({ request }: ActionFunctionArgs) => {
           }
 
           await Promise.all([
-            runSyncQueryBenchmark(backgroundAdmin, benchmark.id, queryPageSize),
+            runSyncQueryBenchmark(backgroundAdmin, benchmark.id, queryPageSize, {
+              tagFilter: productTagFilter,
+              includeVariants,
+            }),
             runBulkQueryBenchmark(backgroundAdmin, benchmark.id),
           ]);
         }
