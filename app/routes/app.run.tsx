@@ -3,10 +3,10 @@ import type { LoaderFunctionArgs, HeadersFunction } from "react-router";
 import { useLoaderData, redirect } from "react-router";
 import { data } from "react-router";
 import { useAppBridge } from "@shopify/app-bridge-react";
-import { authenticate } from "../shopify.server";
+import { authenticate, adminForBackgroundTask } from "../shopify.server";
 import { boundary } from "@shopify/shopify-app-react-router/server";
-import { getRunningBenchmark } from "../lib/benchmark-db.server";
-import { runBootSweep } from "../lib/benchmark.server";
+import { getRunningBenchmark, listMutationBenchmarkTags } from "../lib/benchmark-db.server";
+import { runBootSweep, fetchProductsCount } from "../lib/benchmark.server";
 import { getCurrentNukeRun } from "../lib/cleanup.server";
 import { readBenchmarkForPoll } from "./api.benchmark.poll";
 import { MutationBenchmarkForm } from "../components/MutationBenchmarkForm";
@@ -22,8 +22,66 @@ function normalizeType(value: string | null): BenchmarkType {
   return value === "queries" ? "queries" : "mutations";
 }
 
+/**
+ * Scope option for the query test. The user picks one of these to decide what
+ * the export operates on — the entire catalog or just the products written by
+ * a specific past mutation run.
+ *
+ * `productTag` is `null` for "all products" and a per-run tag string (e.g.
+ * "bulk-ops-test-abc12345") for a specific past test. `count` is sourced live
+ * from Shopify so cleaned-up tags drop out automatically.
+ */
+type QueryScope = {
+  label: string;
+  productTag: string | null;
+  count: number;
+};
+
+/**
+ * Build the list of scope options shown in the query test's "What to export"
+ * select. Always includes "All products"; appends one entry per recent
+ * mutation test whose tag still has live products in the store.
+ *
+ * Each lookup is one `productsCount` GraphQL call, run in parallel. Skipped
+ * entirely when the user isn't on the query config phase (running or wrong
+ * test type) so we don't pay the API cost on resume-to-progress loads.
+ */
+async function loadQueryScopes(shop: string): Promise<QueryScope[]> {
+  try {
+    const admin = await adminForBackgroundTask(shop);
+    const recentTags = await listMutationBenchmarkTags(10);
+
+    const [totalCount, ...tagCounts] = await Promise.all([
+      fetchProductsCount(admin),
+      ...recentTags.map((t) => fetchProductsCount(admin, t.productTag)),
+    ]);
+
+    const scopes: QueryScope[] = [
+      { label: "All products", productTag: null, count: totalCount },
+    ];
+    recentTags.forEach((tag, i) => {
+      const count = tagCounts[i] ?? 0;
+      if (count > 0) {
+        const dateLabel = tag.createdAt.toLocaleDateString(undefined, {
+          month: "short",
+          day: "numeric",
+        });
+        scopes.push({
+          label: `Test from ${dateLabel} (${tag.productTag})`,
+          productTag: tag.productTag,
+          count,
+        });
+      }
+    });
+    return scopes;
+  } catch (err) {
+    console.warn("[loader] Failed to load query scopes:", err);
+    return [];
+  }
+}
+
 export const loader = async ({ request }: LoaderFunctionArgs) => {
-  await authenticate.admin(request);
+  const { session } = await authenticate.admin(request);
 
   // Clear stale `running` rows from a previous process before the running-
   // benchmark guard below consults the DB — otherwise a restart-orphaned
@@ -66,6 +124,15 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
         })
       : null;
 
+    // For the query config phase, populate the scope select with All Products
+    // plus any past mutation runs whose tags still have live products. Skip
+    // when resuming an in-flight run or when this is the mutation page —
+    // both make a few hundred ms of API calls pure waste.
+    const queryScopes =
+      !running && benchmarkType === "queries"
+        ? await loadQueryScopes(session.shop)
+        : [];
+
     return data({
       benchmarkType,
       runningBenchmarkId: running?.id ?? null,
@@ -73,6 +140,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       nukeStatus: null,
       nukeProductCount: 0,
       nukeDeletedCount: 0,
+      queryScopes,
     });
   } catch (error) {
     // Re-throw redirects — only catch genuine loader errors.
@@ -85,6 +153,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       nukeStatus: null,
       nukeProductCount: 0,
       nukeDeletedCount: 0,
+      queryScopes: [],
     });
   }
 };
@@ -156,6 +225,7 @@ export default function RunBenchmark() {
     nukeStatus: initialNukeStatus,
     nukeProductCount: initialNukeProductCount,
     nukeDeletedCount: initialNukeDeletedCount,
+    queryScopes,
   } = useLoaderData<typeof loader>();
 
   const pageHeading = benchmarkType === "queries"
@@ -224,7 +294,11 @@ export default function RunBenchmark() {
       variantsPerProduct: number,
       operationsCount: number,
       autoCleanup: boolean,
-      extras: { queryPageSize?: number } = {},
+      extras: {
+        queryPageSize?: number;
+        productTag?: string | null;
+        includeVariants?: boolean;
+      } = {},
     ) => {
       setIsStarting(true);
       setPollError(null);
@@ -238,6 +312,12 @@ export default function RunBenchmark() {
         formData.append("autoCleanup", autoCleanup ? "true" : "false");
         if (extras.queryPageSize) {
           formData.append("queryPageSize", String(extras.queryPageSize));
+        }
+        if (extras.productTag) {
+          formData.append("productTag", extras.productTag);
+        }
+        if (extras.includeVariants === false) {
+          formData.append("includeVariants", "false");
         }
 
         const response = await fetch("/api/benchmark/start", {
@@ -380,9 +460,12 @@ export default function RunBenchmark() {
 
       {phase === "config" && benchmarkType === "queries" && (
         <QueryBenchmarkForm
-          onSubmit={() => startBenchmark(0, 0, 1, false)}
+          onSubmit={({ productTag, includeVariants }) =>
+            startBenchmark(0, 0, 1, false, { productTag, includeVariants })
+          }
           isLoading={isStarting}
           disabled={isNukeActive}
+          scopes={queryScopes}
         />
       )}
 

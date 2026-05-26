@@ -21,12 +21,19 @@ interface BenchmarkData {
   config: { productCount: number; variantsPerProduct: number; queryPageSize?: number };
   type?: "mutations" | "queries";
   /**
-   * Per-run cleanup tag (e.g. `benchmark-abc12345`) stamped on every
+   * Per-run cleanup tag (e.g. `bulk-ops-test-abc12345`) stamped on every
    * product the benchmark creates. Surfaced in the UI so users can see
    * the safety net and look up products in the admin via this tag.
    * Only set for mutation benchmarks (queries don't write).
    */
   productTag?: string;
+  /**
+   * Query-only: tag the runner is filtering products by, or undefined
+   * for "all products". Echoed back in the running description.
+   */
+  queryFilterTag?: string;
+  /** Query-only: whether the variants block is part of the field selection. */
+  queryIncludeVariants?: boolean;
   startedAt: number;
   sync: {
     completed: number;
@@ -368,9 +375,22 @@ export function BenchmarkProgress({ data, onCancel, isCanceling, onRefresh, isRe
         <s-paragraph>
           {isQuery ? (
             <>
-              Exporting every product in the store. Sync paginates through
-              the <code>products</code> connection; bulk runs a single
-              server-side query.
+              Exporting{" "}
+              {data.queryFilterTag ? (
+                <>
+                  products tagged{" "}
+                  <span style={{ display: "inline-flex", verticalAlign: "middle" }}>
+                    <s-badge>{data.queryFilterTag}</s-badge>
+                  </span>
+                </>
+              ) : (
+                "every product in the store"
+              )}
+              . Sync paginates through the <code>products</code> connection;
+              bulk runs a single server-side query.
+              {data.queryIncludeVariants === false && (
+                <> Variants are excluded from the field selection.</>
+              )}
             </>
           ) : (
             <>

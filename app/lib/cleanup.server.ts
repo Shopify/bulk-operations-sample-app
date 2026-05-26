@@ -3,7 +3,7 @@
  *
  * Two flavours:
  *   1. runBenchmarkCleanup(benchmarkId)  — delete products created by a single benchmark.
- *      Uses captured product IDs first, falls back to `tag:benchmark-<short>` if missing.
+ *      Uses captured product IDs first, falls back to `tag:bulk-ops-test-<short>` if missing.
  *   2. runNuke()                         — "nuclear" delete-all-products-in-store.
  *      Bulk-queries every product id, then bulk-deletes them.
  *
@@ -382,7 +382,7 @@ async function queryProductIdsByTag(
  * Resolve the product IDs to delete for a benchmark.
  *
  * The benchmark generator tags every created product with `productTag`
- * (a per-run tag like `benchmark-abc12345`). That tag is the authoritative
+ * (a per-run tag like `bulk-ops-test-abc12345`). That tag is the authoritative
  * index of what the run created — captured IDs (`syncProductIds`,
  * `bulkProductIds`) are at best a subset:
  *

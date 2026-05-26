@@ -39,6 +39,10 @@ export async function readBenchmarkForPoll(id: string) {
       // so the user can see the safety net and (if needed) look up
       // products in the admin via `tag:<productTag>`.
       productTag: benchmark.productTag || undefined,
+      // Query-only selections, surfaced so the progress view can echo
+      // what the user chose. Undefined for mutation runs.
+      queryFilterTag: benchmark.queryFilterTag,
+      queryIncludeVariants: benchmark.queryIncludeVariants,
       startedAt: benchmark.startedAt,
       sync: benchmark.sync,
       bulk: { ...bulkCore, preparation, queuedChunks },

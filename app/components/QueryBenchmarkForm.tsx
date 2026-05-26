@@ -1,8 +1,8 @@
-import { lazy, Suspense } from "react";
+import { useCallback, useMemo, useState, lazy, Suspense } from "react";
 import {
   BULK_OPERATION_RUN_QUERY,
-  PRODUCTS_BULK_QUERY,
   PRODUCTS_PAGINATED_QUERY,
+  buildProductsBulkQuery,
 } from "../lib/graphql/mutations";
 // Lazy-loaded so prism-react-renderer (~136 KB) isn't blocking the form's
 // first render. The preview only lives at the bottom of the page.
@@ -10,8 +10,15 @@ const QueryPreview = lazy(() =>
   import("./QueryPreview").then((m) => ({ default: m.QueryPreview })),
 );
 
+interface QueryScope {
+  label: string;
+  /** `null` means "All products"; otherwise the per-run mutation tag. */
+  productTag: string | null;
+  count: number;
+}
+
 interface QueryBenchmarkFormProps {
-  onSubmit: () => void;
+  onSubmit: (options: { productTag: string | null; includeVariants: boolean }) => void;
   isLoading: boolean;
   /**
    * When true, the Run button is disabled. Used to block starting a new
@@ -19,6 +26,13 @@ interface QueryBenchmarkFormProps {
    * flight.
    */
   disabled?: boolean;
+  /**
+   * Options for what to export. Always includes "All products"; additional
+   * entries are recent mutation tests whose tag still has live products.
+   * Empty array means the loader couldn't reach Shopify — we still render
+   * a usable form, just without counts.
+   */
+  scopes: QueryScope[];
 }
 
 /**
@@ -43,38 +57,98 @@ function QueryPreviewSkeleton() {
   );
 }
 
-/** Variables we pass to `bulkOperationRunQuery`. */
-const BULK_QUERY_VARS = JSON.stringify(
-  {
-    query: "{ products { edges { node { id title ... } } } }",
-  },
-  null,
-  2,
-);
-
 export function QueryBenchmarkForm({
   onSubmit,
   isLoading,
   disabled = false,
+  scopes,
 }: QueryBenchmarkFormProps) {
+  // Ensure "All products" is always available even if the loader couldn't
+  // reach Shopify — keeps the form functional in degraded networks.
+  const effectiveScopes: QueryScope[] = scopes.length
+    ? scopes
+    : [{ label: "All products", productTag: null, count: 0 }];
+  const [scopeIndex, setScopeIndex] = useState(0);
+  const [includeVariants, setIncludeVariants] = useState(true);
+
+  const selectedScope = effectiveScopes[scopeIndex] ?? effectiveScopes[0]!;
+  const productTag = selectedScope.productTag;
+
+  // Bulk query and variables shown in the preview reflect the current form
+  // selections so the displayed code matches what we'll actually submit.
+  const previewBulkQuery = useMemo(
+    () => buildProductsBulkQuery({
+      tagFilter: productTag ?? undefined,
+      includeVariants,
+    }),
+    [productTag, includeVariants],
+  );
+  const previewBulkVars = useMemo(
+    () => JSON.stringify({ query: previewBulkQuery }, null, 2),
+    [previewBulkQuery],
+  );
+  const previewSyncVars = useMemo(
+    () => JSON.stringify(
+      {
+        first: SYNC_QUERY_PAGE_SIZE,
+        after: null,
+        query: productTag ? `tag:'${productTag}'` : null,
+        includeVariants,
+      },
+      null,
+      2,
+    ),
+    [productTag, includeVariants],
+  );
+
+  const handleRun = useCallback(() => {
+    onSubmit({ productTag, includeVariants });
+  }, [onSubmit, productTag, includeVariants]);
+
   return (
     <>
       <s-section heading="Test Configuration">
         <s-paragraph>
-          Export every product in your store using both the{" "}
+          Export products from your store using both the{" "}
           <s-text type="strong">paginated GraphQL query</s-text> and a{" "}
           <s-text type="strong">bulk query operation</s-text>. Both paths pull
-          the same rich field selection — description, SEO, tags, variants,
-          metafields, and media — so the comparison is apples-to-apples.
+          the same field selection — so the comparison is apples-to-apples.
         </s-paragraph>
 
-        {/* No knobs to expose here — the bulk path has no useful tuning,
-            and we always run sync at Shopify's max page size (250) so we
-            don't artificially slow it down. */}
-        <div style={{ marginTop: "8px" }}>
+        <s-select
+          label="What to export"
+          name="scope"
+          value={String(scopeIndex)}
+          onInput={(e: any) => {
+            const val = parseInt(e.target?.value, 10);
+            if (!isNaN(val)) setScopeIndex(val);
+          }}
+        >
+          {effectiveScopes.map((s, i) => (
+            <s-option key={i} value={String(i)}>
+              {s.label} ({s.count.toLocaleString()} {s.count === 1 ? "product" : "products"})
+            </s-option>
+          ))}
+        </s-select>
+
+        <div>
+          <s-checkbox
+            label="Include variants"
+            checked={includeVariants || undefined}
+            onChange={(e: any) => setIncludeVariants(!!e.target?.checked)}
+          />
+          <div style={{ paddingLeft: "28px", marginTop: "-4px" }}>
+            <s-text color="subdued">
+              Variants are the heaviest field on the product node. Turn off to
+              compare smaller payloads.
+            </s-text>
+          </div>
+        </div>
+
+        <div style={{ marginTop: "16px" }}>
           <s-button
             variant="primary"
-            onClick={onSubmit}
+            onClick={handleRun}
             {...(isLoading ? { loading: true } : {})}
             {...(disabled ? { disabled: true } : {})}
           >
@@ -84,110 +158,94 @@ export function QueryBenchmarkForm({
       </s-section>
 
       <s-section heading="How it works">
-        <s-box padding="base" background="subdued" border-radius="base">
-          <s-stack direction="block" gap="base">
-            <s-stack direction="inline" gap="base" align-items="center">
-              <s-badge tone="info">Sync API</s-badge>
-              <s-text>
-                Paginates through the <code>products</code> connection with
-                the full field selection. The rate controller measures{" "}
-                <code>actualQueryCost</code> from each response and adapts
-                concurrency to aim for the full point budget per second —
-                not a fixed requests-per-second cap, since every page has a
-                different cost.
-              </s-text>
-            </s-stack>
-            <s-divider />
-            <s-stack direction="inline" gap="base" align-items="center">
-              <s-badge tone="success">Bulk API</s-badge>
-              <s-text>
-                Submits one <code>bulkOperationRunQuery</code> with the same
-                field selection, then polls until the JSONL result is ready.
-                Bypasses the standard rate limit entirely — Shopify walks
-                the whole connection server-side and streams the output to
-                a signed URL we download at the end.
-              </s-text>
-            </s-stack>
-          </s-stack>
-        </s-box>
-
-        <div style={{ marginTop: "16px" }}>
-          <Suspense fallback={<QueryPreviewSkeleton />}>
-            <QueryPreview
-              heading="GraphQL operations we'll run"
-              blocks={[
-                {
-                  label: "Sync",
-                  tone: "info",
-                  caption: (
-                    <>
+        <Suspense fallback={<QueryPreviewSkeleton />}>
+          <QueryPreview
+            blocks={[
+              {
+                label: "Bulk Operations API",
+                tone: "success",
+                caption: (
+                  <>
+                    <div style={{ marginBottom: "8px" }}>
+                      Submits one <code>bulkOperationRunQuery</code> with the
+                      full field selection, then polls until the JSONL result
+                      is ready. Bypasses the standard rate limit entirely —
+                      Shopify walks the whole connection server-side and
+                      streams the output to a signed URL we download at the
+                      end.
+                    </div>
+                    <div>
+                      One server-side call to{" "}
+                      <code>admin.graphql(...)</code> with the query string
+                      passed as an argument.
+                    </div>
+                  </>
+                ),
+                samples: [
+                  {
+                    label: "Outer mutation",
+                    language: "graphql",
+                    caption: (
+                      <>
+                        What we send to <code>admin.graphql(...)</code>.
+                      </>
+                    ),
+                    code: BULK_OPERATION_RUN_QUERY,
+                  },
+                  {
+                    label: "Variables",
+                    language: "json",
+                    caption: (
+                      <>
+                        The <code>query</code> string argument — reflects your
+                        current selections.
+                      </>
+                    ),
+                    code: previewBulkVars,
+                  },
+                  {
+                    label: "Query string we send as the `query` argument",
+                    language: "graphql",
+                    code: previewBulkQuery,
+                  },
+                ],
+              },
+              {
+                label: "Synchronous GraphQL API",
+                tone: "info",
+                caption: (
+                  <>
+                    <div style={{ marginBottom: "8px" }}>
+                      Paginates through the <code>products</code> connection
+                      with the full field selection. The rate controller
+                      measures <code>actualQueryCost</code> from each response
+                      and adapts concurrency to aim for the full point budget
+                      per second — not a fixed requests-per-second cap, since
+                      every page has a different cost.
+                    </div>
+                    <div>
                       Called in a loop from the server:{" "}
                       <code>{`admin.graphql(query, { variables: { first, after } })`}</code>
-                    </>
-                  ),
-                  samples: [
-                    {
-                      label: "Query",
-                      language: "graphql",
-                      code: PRODUCTS_PAGINATED_QUERY,
-                    },
-                    {
-                      label: "Variables",
-                      language: "json",
-                      caption: <>Paging parameters for each page of the export.</>,
-                      code: JSON.stringify(
-                        { first: SYNC_QUERY_PAGE_SIZE, after: null },
-                        null,
-                        2,
-                      ),
-                    },
-                  ],
-                },
-                {
-                  label: "Bulk",
-                  tone: "success",
-                  caption: (
-                    <>
-                      One server-side call:{" "}
-                      <code>bulkOperationRunQuery</code> with the query string
-                      passed as an argument; Shopify walks the whole
-                      connection server-side and streams JSONL to a signed
-                      URL we download when it completes.
-                    </>
-                  ),
-                  samples: [
-                    {
-                      label: "Outer mutation",
-                      language: "graphql",
-                      caption: (
-                        <>
-                          What we send to <code>admin.graphql(...)</code>.
-                        </>
-                      ),
-                      code: BULK_OPERATION_RUN_QUERY,
-                    },
-                    {
-                      label: "Variables",
-                      language: "json",
-                      caption: (
-                        <>
-                          The <code>query</code> string argument — the full
-                          value is shown below.
-                        </>
-                      ),
-                      code: BULK_QUERY_VARS,
-                    },
-                    {
-                      label: "Query string we send as the `query` argument",
-                      language: "graphql",
-                      code: PRODUCTS_BULK_QUERY,
-                    },
-                  ],
-                },
-              ]}
-            />
-          </Suspense>
-        </div>
+                    </div>
+                  </>
+                ),
+                samples: [
+                  {
+                    label: "Query",
+                    language: "graphql",
+                    code: PRODUCTS_PAGINATED_QUERY,
+                  },
+                  {
+                    label: "Variables",
+                    language: "json",
+                    caption: <>Paging parameters plus the current filter selections.</>,
+                    code: previewSyncVars,
+                  },
+                ],
+              },
+            ]}
+          />
+        </Suspense>
       </s-section>
     </>
   );

@@ -349,6 +349,32 @@ export async function getBenchmarkById(id: string) {
   return prisma.benchmark.findUnique({ where: { id } });
 }
 
+/**
+ * List recent mutation benchmarks that wrote products to the store, returning
+ * just their per-run tag and creation time. Drives the "scope" select on the
+ * query test page so a user can re-export the catalog they just imported,
+ * not the whole store.
+ *
+ * Limited to mutation runs that finished writing something (productTag set,
+ * status != failed). Cleanup status isn't filtered here — the caller still
+ * verifies the tag has live products before showing it (a cleaned-up run
+ * has the tag in DB but 0 products in the store).
+ */
+export async function listMutationBenchmarkTags(limit = 10): Promise<
+  Array<{ id: string; productTag: string; createdAt: Date }>
+> {
+  return prisma.benchmark.findMany({
+    where: {
+      type: "mutations",
+      productTag: { not: "" },
+      status: { not: "failed" },
+    },
+    orderBy: { createdAt: "desc" },
+    take: limit,
+    select: { id: true, productTag: true, createdAt: true },
+  });
+}
+
 /** Find any currently running benchmark. */
 export async function getRunningBenchmark() {
   return prisma.benchmark.findFirst({

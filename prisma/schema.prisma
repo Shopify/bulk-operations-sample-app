@@ -74,7 +74,7 @@ model Benchmark {
 
   // Cleanup
   autoCleanup         Boolean  @default(false)
-  productTag          String   @default("")      // e.g. "benchmark-a1b2c3" — safety-net tag on every created product
+  productTag          String   @default("")      // e.g. "bulk-ops-test-a1b2c3" — safety-net tag on every created product
   syncProductIds      String   @default("[]")    // JSON array of product gids created via sync path
   bulkProductIds      String   @default("[]")    // JSON array of product gids created via bulk path
   cleanupStatus       String   @default("none")  // none | pending | running | completed | failed
