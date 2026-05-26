@@ -62,6 +62,12 @@ model Benchmark {
   bulkError           String?
   bulkOperationCount  Int      @default(0)
   bulkOperations      String   @default("[]") // JSON string of BulkSubOperation[]
+  /// Count of JSONL rows whose `productCreate` returned non-empty userErrors.
+  /// Shopify marks the bulk op COMPLETED even when individual rows fail
+  /// validation, so this captures the silent loss vs `bulkCompleted`.
+  bulkUserErrors      Int      @default(0)
+  /// Up to 5 deduplicated userError messages, JSON-serialized.
+  bulkUserErrorMessages String @default("[]")
   timeline            String   @default("[]") // JSON string of TimelinePoint[]
   winner              String   @default("pending") // pending, sync, bulk, unknown
   speedup             Float    @default(0) // ratio

@@ -46,6 +46,15 @@ interface BenchmarkResultsData {
       shopifyCreatedAt?: string;
       shopifyCompletedAt?: string;
     }>;
+    /**
+     * JSONL rows the bulk op marked COMPLETED but whose `productCreate` came
+     * back with non-empty `userErrors` (e.g. handle collisions). Subtracted
+     * from `completed` so the count reflects rows that actually produced
+     * a product.
+     */
+    userErrors?: number;
+    /** Up to 5 deduplicated userError messages for surfacing in the UI. */
+    userErrorSamples?: string[];
   };
   timeline: Array<{
     timestamp: number;
@@ -79,30 +88,18 @@ export function BenchmarkResults({ data, onReset, onReplay }: BenchmarkResultsPr
   const syncRate = syncDuration > 0 ? (data.sync.completed / (syncDuration / 1000)) : 0;
   const bulkRate = bulkDuration > 0 ? (data.bulk.completed / (bulkDuration / 1000)) : 0;
 
-  const speedup = syncDuration > 0 && bulkDuration > 0
-    ? syncDuration / bulkDuration
-    : 0;
-
   // A benchmark is only a fair comparison if both paths processed
   // materially the same amount of work. If sync paginated 170k products
-  // while bulk exported 382k (because sync aborted mid-paginate), declaring
-  // a 1.6x winner is misleading. We cap the tolerance at 5%.
+  // while bulk exported 382k (because sync aborted mid-paginate), the
+  // timings aren't apples-to-apples. We cap the tolerance at 5%.
   const maxCount = Math.max(data.sync.completed, data.bulk.completed);
   const minCount = Math.min(data.sync.completed, data.bulk.completed);
   const mismatchRatio = maxCount > 0 ? (maxCount - minCount) / maxCount : 0;
   const MISMATCH_TOLERANCE = 0.05;
   const hasMismatch = maxCount > 0 && mismatchRatio > MISMATCH_TOLERANCE;
   const bothRanSomeWork = data.sync.completed > 0 && data.bulk.completed > 0;
-  // Only declare a winner when both paths actually processed comparable work.
+  // Both paths processed comparable work — the table below is meaningful.
   const comparisonValid = bothRanSomeWork && !hasMismatch && !data.bulk.error;
-
-  const bulkWon = bulkDuration < syncDuration;
-  const winner = bulkWon ? "Bulk Operations" : "Sync API";
-  const speedupDisplay = speedup > 1
-    ? `${speedup.toFixed(1)}x`
-    : speedup > 0
-      ? `${(1 / speedup).toFixed(1)}x`
-      : "N/A";
 
   const isQuery = data.type === "queries";
   // Drives every "products created / imported / exported" label in this
@@ -162,21 +159,25 @@ export function BenchmarkResults({ data, onReset, onReplay }: BenchmarkResultsPr
             compare yet.
           </s-paragraph>
         </s-banner>
-      ) : (
-        <s-banner
-          tone={bulkWon ? "success" : "info"}
-          heading={`${winner} wins! ${speedupDisplay} faster`}
-        >
+      ) : null}
+
+      {data.bulk.userErrors !== undefined && data.bulk.userErrors > 0 && (
+        // Bulk op was COMPLETED by Shopify but some rows had userErrors on
+        // their productCreate (e.g. handle collisions). Surfaced because
+        // `bulk.completed` would otherwise have hidden them.
+        <s-banner tone="warning" heading={`${data.bulk.userErrors} bulk row${data.bulk.userErrors === 1 ? "" : "s"} rejected by Shopify`}>
           <s-paragraph>
-            <s-text color="subdued">{kindContext}.</s-text>
+            The bulk operation reported COMPLETED, but {data.bulk.userErrors}{" "}
+            of its rows came back with non-empty <code>userErrors</code> — so
+            those products were never created. The bulk count below has been
+            adjusted to reflect actual creations.
           </s-paragraph>
-          <s-paragraph>
-            {bulkWon
-              ? `Bulk Operations ${verbPast} ${data.bulk.completed.toLocaleString()} products in ${formatDuration(bulkDuration)} ` +
-                `vs ${formatDuration(syncDuration)} for Sync API. ` +
-                `That's ${speedup.toFixed(1)}x faster — and this gap grows significantly with larger product counts.`
-              : `Sync API was faster for this batch size. Try a larger ${isQuery ? "catalog" : "product count"} to see Bulk Operations shine.`}
-          </s-paragraph>
+          {data.bulk.userErrorSamples && data.bulk.userErrorSamples.length > 0 && (
+            <s-paragraph>
+              <s-text type="strong">Error{data.bulk.userErrorSamples.length === 1 ? "" : "s"}:</s-text>{" "}
+              {data.bulk.userErrorSamples.join(" · ")}
+            </s-paragraph>
+          )}
         </s-banner>
       )}
 
@@ -184,39 +185,39 @@ export function BenchmarkResults({ data, onReset, onReplay }: BenchmarkResultsPr
         <s-table variant="auto">
           <s-table-header-row>
             <s-table-header list-slot="primary">Metric</s-table-header>
-            <s-table-header list-slot="labeled">Sync API</s-table-header>
             <s-table-header list-slot="labeled">Bulk Operations</s-table-header>
+            <s-table-header list-slot="labeled">Sync API</s-table-header>
           </s-table-header-row>
           <s-table-body>
             <s-table-row>
               <s-table-cell>{objectVerbed}</s-table-cell>
-              <s-table-cell>{data.sync.completed.toLocaleString()}</s-table-cell>
               <s-table-cell>{data.bulk.completed.toLocaleString()}</s-table-cell>
+              <s-table-cell>{data.sync.completed.toLocaleString()}</s-table-cell>
             </s-table-row>
             <s-table-row>
               <s-table-cell>Total Time</s-table-cell>
-              <s-table-cell>{formatDuration(syncDuration)}</s-table-cell>
               <s-table-cell>{formatDuration(bulkDuration)}</s-table-cell>
+              <s-table-cell>{formatDuration(syncDuration)}</s-table-cell>
             </s-table-row>
             <s-table-row>
               <s-table-cell>{perSecondLabel}</s-table-cell>
-              <s-table-cell>{syncRate.toFixed(2)}</s-table-cell>
               <s-table-cell>{bulkRate.toFixed(2)}</s-table-cell>
+              <s-table-cell>{syncRate.toFixed(2)}</s-table-cell>
             </s-table-row>
             <s-table-row>
               <s-table-cell>Errors</s-table-cell>
-              <s-table-cell>{data.sync.errors}</s-table-cell>
               <s-table-cell>{data.bulk.error ? "1" : "0"}</s-table-cell>
+              <s-table-cell>{data.sync.errors}</s-table-cell>
             </s-table-row>
             <s-table-row>
               <s-table-cell>Concurrency</s-table-cell>
-              <s-table-cell>{data.sync.avgConcurrency || data.sync.concurrency} avg</s-table-cell>
               <s-table-cell>{data.bulk.operations.length}</s-table-cell>
+              <s-table-cell>{data.sync.avgConcurrency || data.sync.concurrency} avg</s-table-cell>
             </s-table-row>
             <s-table-row>
               <s-table-cell>Throttle Events</s-table-cell>
-              <s-table-cell>{data.sync.throttles}</s-table-cell>
               <s-table-cell>—</s-table-cell>
+              <s-table-cell>{data.sync.throttles}</s-table-cell>
             </s-table-row>
           </s-table-body>
         </s-table>

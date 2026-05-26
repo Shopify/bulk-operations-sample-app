@@ -31,6 +31,8 @@ interface SeoInput {
 
 export interface ProductCreateInput {
   title: string;
+  /** Optional explicit handle. When omitted, Shopify auto-derives from title. */
+  handle?: string;
   descriptionHtml: string;
   vendor: string;
   productType: string;
@@ -460,6 +462,7 @@ function generateProduct(
   index: number,
   variantsPerProduct: number,
   extraTag?: string,
+  handlePrefix?: string,
 ): ProductCreateInput {
   const category = CATEGORIES[index % CATEGORIES.length]!;
   const adjective = pick(category.adjectives, index);
@@ -486,10 +489,19 @@ function generateProduct(
     description: tagline.slice(0, 160),
   };
 
-  // Deliberately do NOT set `handle` — sync and bulk both create products
-  // from this same input array, so any explicitly-set handle collides on
-  // the second-to-finish path. Shopify auto-generates handles from `title`
-  // and auto-appends `-1`, `-2`, … when a handle is already in use.
+  // Handle strategy: when sync and bulk both run, they hit `productCreate`
+  // concurrently with identical titles, producing identical auto-derived
+  // handles. Shopify's auto-suffix (`-1`, `-2`, …) for handle collisions is
+  // racy under that load — one path wins, the other gets a
+  // `Handle has already been taken` userError and silently drops the product.
+  //
+  // To make the comparison reliable, callers pass a `handlePrefix` that
+  // namespaces the handle per (run, path). Sync prefixes with `…-s`, bulk
+  // with `…-b`, so the two paths never collide on the same key. Falls back
+  // to Shopify's auto-handle when no prefix is supplied (single-path use).
+  const handle = handlePrefix
+    ? `${handlePrefix}-${index.toString().padStart(6, "0")}`
+    : undefined;
 
   const useCaseTags = sampleN(category.useCases, 2, index);
   const seasonTags = sampleN(category.seasons, 1, index);
@@ -507,6 +519,7 @@ function generateProduct(
 
   return {
     title,
+    ...(handle && { handle }),
     descriptionHtml,
     vendor: category.vendor,
     productType: category.type,
@@ -678,7 +691,11 @@ export function planBenchmarkChunks(
  * concurrently for different chunks; each call only holds the products for
  * that chunk in memory.
  */
-export function materializeChunk(plan: BenchmarkPlan, chunkIndex: number): {
+export function materializeChunk(
+  plan: BenchmarkPlan,
+  chunkIndex: number,
+  handlePrefix?: string,
+): {
   jsonl: string;
   bytes: number;
   productCount: number;
@@ -688,7 +705,7 @@ export function materializeChunk(plan: BenchmarkPlan, chunkIndex: number): {
   const lines: string[] = new Array(chunk.productEnd - chunk.productStart);
   for (let i = chunk.productStart, j = 0; i < chunk.productEnd; i++, j++) {
     lines[j] = JSON.stringify({
-      input: generateProduct(i, plan.variantsPerProduct, plan.benchmarkTag),
+      input: generateProduct(i, plan.variantsPerProduct, plan.benchmarkTag, handlePrefix),
     });
   }
   const jsonl = lines.join("\n");
@@ -734,15 +751,22 @@ export function generateBenchmarkData(
  * runner iterates over this async-style so we never hold all products in
  * memory at the same time (important for 500k+ runs).
  */
-export function* iterateProducts(plan: BenchmarkPlan): Generator<ProductCreateInput> {
+export function* iterateProducts(
+  plan: BenchmarkPlan,
+  handlePrefix?: string,
+): Generator<ProductCreateInput> {
   for (let i = 0; i < plan.productCount; i++) {
-    yield generateProduct(i, plan.variantsPerProduct, plan.benchmarkTag);
+    yield generateProduct(i, plan.variantsPerProduct, plan.benchmarkTag, handlePrefix);
   }
 }
 
 /** Generate a single product at a given index — useful for sync streaming. */
-export function generateProductAt(plan: BenchmarkPlan, index: number): ProductCreateInput {
-  return generateProduct(index, plan.variantsPerProduct, plan.benchmarkTag);
+export function generateProductAt(
+  plan: BenchmarkPlan,
+  index: number,
+  handlePrefix?: string,
+): ProductCreateInput {
+  return generateProduct(index, plan.variantsPerProduct, plan.benchmarkTag, handlePrefix);
 }
 
 /* ------------------------------------------------------------------ */

@@ -139,6 +139,19 @@ export interface BenchmarkState {
     operations: BulkSubOperation[];
     /** Product GIDs extracted from the bulk-op JSONL result files, populated after completion. */
     createdProductIds: string[];
+    /**
+     * Count of JSONL lines whose `productCreate` came back with non-empty
+     * `userErrors` (e.g. `Handle has already been taken`). Shopify reports
+     * the bulk op as COMPLETED even when individual rows fail validation —
+     * this captures the silent loss.
+     */
+    userErrors: number;
+    /**
+     * Up to a few representative userError messages, deduplicated. Surfaced
+     * in the results UI so users see the actual reason failing rows were
+     * rejected.
+     */
+    userErrorSamples: string[];
     /** Generate/upload progress, visible in the UI before the benchmark starts. */
     preparation: BulkPreparation;
     /** Overall queue position: number of chunks still waiting to start. */
@@ -289,6 +302,8 @@ export function createBenchmark(
       startedAt: now,
       operations: [],
       createdProductIds: [],
+      userErrors: 0,
+      userErrorSamples: [],
       preparation: {
         stage: "idle",
         totalChunks: plan?.chunks.length ?? 0,
@@ -631,9 +646,13 @@ export async function runSyncBenchmark(
   // worker generates each input lazily right before the HTTP call.
   const isArrayForm = Array.isArray(planOrProducts);
   const total = isArrayForm ? planOrProducts.length : planOrProducts.productCount;
+  // Namespace this run's sync-path handles per (productTag, "s") so they
+  // can't collide with the bulk path's products (which use a "b" suffix).
+  // See product-generator's generateProduct() comment for context.
+  const syncHandlePrefix = state.productTag ? `${state.productTag}-s` : undefined;
   const productAt = isArrayForm
     ? (i: number) => planOrProducts[i]!
-    : (i: number) => generateProductAt(planOrProducts, i);
+    : (i: number) => generateProductAt(planOrProducts, i, syncHandlePrefix);
 
   state.sync.concurrency = concurrency;
   console.log(`[sync] Starting with ${total} products, initial concurrency=${concurrency}`);
@@ -839,38 +858,72 @@ export async function runSyncBenchmark(
 const TERMINAL_STATUSES = new Set(["COMPLETED", "FAILED", "CANCELED", "EXPIRED"]);
 
 /**
- * Download and parse a completed bulk mutation result JSONL file to extract
- * newly-created product GIDs. Each line looks roughly like:
- *   {"data":{"productCreate":{"product":{"id":"gid://shopify/Product/..."}}}, "__parentId":"..."}
- * We ignore malformed lines and lines without a product id (e.g. user errors).
+ * Download and parse a completed bulk mutation result JSONL file. Returns
+ * both the newly-created product GIDs and the userErrors from rows that
+ * Shopify silently rejected (e.g. `Handle has already been taken`) — the
+ * bulk op status stays `COMPLETED` even when individual lines fail, so
+ * `rootObjectCount` overcounts vs. what was actually created.
+ *
+ * Each line looks roughly like:
+ *   {"data":{"productCreate":{"product":{"id":"..."},"userErrors":[]}}, "__lineNumber":0}
+ * or for a failed row:
+ *   {"data":{"productCreate":{"product":null,"userErrors":[{"field":["handle"],"message":"…"}]}}, "__lineNumber":44}
  */
-export async function extractProductIdsFromBulkResultUrl(url: string): Promise<string[]> {
+export async function parseBulkMutationResult(url: string): Promise<{
+  ids: string[];
+  userErrorCount: number;
+  userErrorMessages: string[];
+}> {
   try {
     const resp = await fetch(url);
     if (!resp.ok) {
-      console.warn(`[cleanup] Failed to fetch bulk result (${resp.status}): ${url}`);
-      return [];
+      console.warn(`[bulk-result] Failed to fetch (${resp.status}): ${url}`);
+      return { ids: [], userErrorCount: 0, userErrorMessages: [] };
     }
     const body = await resp.text();
     const ids: string[] = [];
+    let userErrorCount = 0;
+    const seenMessages = new Set<string>();
     for (const line of body.split("\n")) {
       if (!line) continue;
       try {
         const parsed = JSON.parse(line);
-        // Bulk mutation responses nest the mutation name under data.
-        const id = parsed?.data?.productCreate?.product?.id as string | undefined;
+        const mutation = parsed?.data?.productCreate;
+        if (!mutation) continue;
+        const id = mutation.product?.id as string | undefined;
         if (typeof id === "string" && id.startsWith("gid://shopify/Product/")) {
           ids.push(id);
+        }
+        const errs = mutation.userErrors;
+        if (Array.isArray(errs) && errs.length > 0) {
+          userErrorCount++;
+          for (const e of errs) {
+            const msg = typeof e?.message === "string" ? e.message : null;
+            if (msg) seenMessages.add(msg);
+          }
         }
       } catch {
         // Skip malformed lines.
       }
     }
-    return ids;
+    return {
+      ids,
+      userErrorCount,
+      userErrorMessages: [...seenMessages].slice(0, 5),
+    };
   } catch (err) {
-    console.warn("[cleanup] extractProductIdsFromBulkResultUrl threw:", err);
-    return [];
+    console.warn("[bulk-result] parseBulkMutationResult threw:", err);
+    return { ids: [], userErrorCount: 0, userErrorMessages: [] };
   }
+}
+
+/**
+ * Back-compat wrapper for the cleanup path, which only needs the GIDs.
+ * Defers to the richer `parseBulkMutationResult`.
+ */
+export async function extractProductIdsFromBulkResultUrl(url: string): Promise<string[]> {
+  const { ids } = await parseBulkMutationResult(url);
+  return ids;
 }
 
 /**
@@ -1015,6 +1068,13 @@ export async function prepareBulkBenchmark(
   const plan = state.plan;
   if (!plan || plan.chunks.length === 0) return false;
 
+  // Bulk-path handles use the per-run productTag + "-b" suffix so they
+  // never collide with sync's `-s` handles. Without this, concurrent
+  // productCreate calls on the same auto-derived handle would race and
+  // one path would lose ~1% of products to `Handle has already been
+  // taken` userErrors.
+  const bulkHandlePrefix = state.productTag ? `${state.productTag}-b` : undefined;
+
   try {
     state.bulk.status = "CANCELING_PREVIOUS";
     await cancelExistingBulkOps(admin, "[bulk]");
@@ -1051,7 +1111,7 @@ export async function prepareBulkBenchmark(
         `Generating chunk ${i + 1} of ${plan.chunks.length}`;
       subOp.status = "GENERATING";
 
-      const { jsonl, bytes } = materializeChunk(plan, i);
+      const { jsonl, bytes } = materializeChunk(plan, i, bulkHandlePrefix);
       state.bulk.preparation.generatedChunks = i + 1;
 
       state.bulk.preparation.stage = "uploading";
@@ -1192,10 +1252,15 @@ async function startNextQueuedChunk(
   );
   if (!next) return false;
 
+  // Same per-path handle prefix as the wave-1 chunks — see
+  // prepareBulkBenchmark for context. Resolved each call so the value
+  // tracks the in-memory state's productTag without caching staleness.
+  const bulkHandlePrefix = state.productTag ? `${state.productTag}-b` : undefined;
+
   const label = `[bulk #${next.index}]`;
   try {
     next.status = "GENERATING";
-    const { jsonl, bytes } = materializeChunk(plan, next.index);
+    const { jsonl, bytes } = materializeChunk(plan, next.index, bulkHandlePrefix);
     state.bulk.preparation.generatedChunks += 1;
 
     next.status = "UPLOADING";

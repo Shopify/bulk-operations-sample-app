@@ -18,7 +18,7 @@ import {
   runBulkQueryBenchmark,
   prepareBulkQueryBenchmark,
   fetchProductsCount,
-  extractProductIdsFromBulkResultUrl,
+  parseBulkMutationResult,
   runBootSweep,
   type BenchmarkType,
 } from "../lib/benchmark.server";
@@ -291,20 +291,35 @@ export const action = async ({ request }: ActionFunctionArgs) => {
 
       const finalState = getBenchmark(benchmark.id);
       if (finalState && !finalState.saved) {
+        const sampleMessages = new Set<string>(finalState.bulk.userErrorSamples);
         for (const op of finalState.bulk.operations) {
           if (op.status === "COMPLETED" && op.resultUrl && !op.idsExtracted) {
-            const ids = await extractProductIdsFromBulkResultUrl(op.resultUrl);
-            finalState.bulk.createdProductIds.push(...ids);
+            const result = await parseBulkMutationResult(op.resultUrl);
+            finalState.bulk.createdProductIds.push(...result.ids);
+            finalState.bulk.userErrors += result.userErrorCount;
+            // Bulk `completed` was set from rootObjectCount (lines processed)
+            // — subtract the silently-rejected ones so it reflects rows that
+            // actually produced a product.
+            finalState.bulk.completed = Math.max(
+              0,
+              finalState.bulk.completed - result.userErrorCount,
+            );
+            op.completed = Math.max(0, op.completed - result.userErrorCount);
+            for (const m of result.userErrorMessages) sampleMessages.add(m);
             op.idsExtracted = true;
           }
         }
+        finalState.bulk.userErrorSamples = [...sampleMessages].slice(0, 5);
 
         await completeBenchmark(finalState);
         finalState.saved = true;
         console.log(
           `[benchmark] Saved ${benchmark.id} — captured ` +
           `${finalState.sync.createdProductIds.length} sync ids, ` +
-          `${finalState.bulk.createdProductIds.length} bulk ids`,
+          `${finalState.bulk.createdProductIds.length} bulk ids` +
+          (finalState.bulk.userErrors > 0
+            ? `, bulk userErrors=${finalState.bulk.userErrors}`
+            : ""),
         );
 
         if (finalState.autoCleanup) {
