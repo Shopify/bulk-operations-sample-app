@@ -75,13 +75,13 @@ export function BenchmarkPreparing({
       : `Chunk ${Math.max(preparation.uploadedChunks, preparation.generatedChunks)} of ${preparation.totalChunks}`);
 
   return (
-    <s-section heading="Preparing benchmark">
+    <s-section heading="Preparing test">
       <s-stack direction="block" gap="base">
         <s-paragraph>
           Generating and uploading JSONL files for{" "}
           <s-text type="strong">{productCount.toLocaleString()} products</s-text>{" "}
           ({variantsPerProduct} variant{variantsPerProduct === 1 ? "" : "s"} each).
-          Large benchmarks are split into multiple bulk operations — each
+          Large tests are split into multiple bulk operations — each
           file targets ~95 MB to stay safely under Shopify's 100 MB
           per-operation cap.
         </s-paragraph>
@@ -146,7 +146,7 @@ export function BenchmarkPreparing({
             <div className="bench-prep-bar-fill" style={{ width: `${firstWavePercent}%` }} />
           </div>
           <s-text color="subdued">
-            The benchmark clock starts as soon as these are uploaded and
+            The test clock starts as soon as these are uploaded and
             Shopify accepts the first bulk operations.
           </s-text>
         </div>

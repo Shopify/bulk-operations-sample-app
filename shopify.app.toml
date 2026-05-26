@@ -1,7 +1,7 @@
 # Learn more about configuring your app at https://shopify.dev/docs/apps/tools/cli/configuration
 
 client_id = "cd99595902312845411a1391a96180d8"
-name = "editions-spring-26"
+name = "bulk-operations-sample-app"
 application_url = "https://example.com"
 embedded = true
 

@@ -106,16 +106,16 @@ export default function BenchmarkDetailPage() {
       })}
     >
       {benchmark.status === "cancelled" && (
-        <s-banner tone="info" heading="Benchmark canceled">
+        <s-banner tone="info" heading="Test canceled">
           You canceled this run before it finished. Partial progress is shown
           below for reference, but the sync/bulk comparison isn't meaningful
           because at least one path didn't run to completion.
         </s-banner>
       )}
       {benchmark.status === "failed" && !isCountMismatch && (
-        <s-banner tone="critical" heading="Benchmark failed">
+        <s-banner tone="critical" heading="Test failed">
           {benchmark.bulkError ||
-            "The benchmark was interrupted before it could finish. The numbers below are partial."}
+            "The test was interrupted before it could finish. The numbers below are partial."}
         </s-banner>
       )}
       {replayMode ? (
@@ -129,7 +129,7 @@ export default function BenchmarkDetailPage() {
 
       <div style={{ marginTop: "16px" }}>
         <s-button href="/app/benchmarks" variant="tertiary">
-          ← Back to Benchmarks
+          ← Back to Test History
         </s-button>
       </div>
     </s-page>

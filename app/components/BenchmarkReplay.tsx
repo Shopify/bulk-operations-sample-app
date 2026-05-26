@@ -124,7 +124,7 @@ export function BenchmarkReplay({ data, onExit }: BenchmarkReplayProps) {
         <s-stack direction="block" gap="base">
           <s-paragraph>
             Watching <s-text type="strong">{totalDisplay}</s-text> of real
-            benchmark activity compressed into{" "}
+            test activity compressed into{" "}
             <s-text type="strong">~{targetSeconds}s</s-text>{" "}
             (<s-text type="strong">{speed.toFixed(1)}x</s-text> speed). The
             chart below shows the real recorded throughput; the progress

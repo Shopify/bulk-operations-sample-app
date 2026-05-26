@@ -364,7 +364,7 @@ export function BenchmarkProgress({ data, onCancel, isCanceling, onRefresh, isRe
 
   return (
     <>
-      <s-section heading="Benchmark Running">
+      <s-section heading="Test Running">
         <s-paragraph>
           {isQuery ? (
             <>
@@ -454,7 +454,7 @@ export function BenchmarkProgress({ data, onCancel, isCanceling, onRefresh, isRe
                 onClick={onCancel}
                 {...(isCanceling ? { loading: true } : {})}
               >
-                Cancel Benchmark
+                Cancel Test
               </s-button>
             )}
           </s-stack>

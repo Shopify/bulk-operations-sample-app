@@ -116,13 +116,13 @@ export function BenchmarkResults({ data, onReset, onReplay }: BenchmarkResultsPr
   // whether they're looking at a read (query export) or write (mutation
   // import) run, without needing a separate floating badge above it.
   const kindContext = isQuery
-    ? "Query benchmark — exported every product using both APIs"
-    : "Mutation benchmark — created products using both APIs";
+    ? "Query test — exported every product using both APIs"
+    : "Mutation test — created products using both APIs";
 
   return (
     <>
       {data.bulk.error && !hasMismatch ? (
-        <s-banner tone="warning" heading="Benchmark completed with errors">
+        <s-banner tone="warning" heading="Test completed with errors">
           <s-paragraph>
             <s-text color="subdued">{kindContext}.</s-text>
           </s-paragraph>
@@ -149,7 +149,7 @@ export function BenchmarkResults({ data, onReset, onReplay }: BenchmarkResultsPr
             {data.bulk.error && <> The error was: {data.bulk.error}</>}
           </s-paragraph>
           <s-paragraph>
-            Re-run the benchmark to get a clean comparison.
+            Re-run the test to get a clean comparison.
           </s-paragraph>
         </s-banner>
       ) : !comparisonValid ? (
@@ -285,12 +285,12 @@ export function BenchmarkResults({ data, onReset, onReplay }: BenchmarkResultsPr
                 onClick={onReplay}
                 icon="play-circle"
               >
-                Replay benchmark (~10s)
+                Replay test (~10s)
               </s-button>
             )}
             {onReset && (
               <s-button variant="primary" onClick={onReset}>
-                Run Another Benchmark
+                Run another Test
               </s-button>
             )}
           </s-stack>

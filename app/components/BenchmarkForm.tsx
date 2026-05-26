@@ -270,7 +270,7 @@ export function BenchmarkForm({
    */
   const typeToggle = (
     <s-section heading={
-      isQuery ? "Bulk Query Benchmark" : "Bulk Mutation Benchmark"
+      isQuery ? "Bulk Query Test" : "Bulk Mutation Test"
     }>
       <s-stack direction="inline" gap="base" align-items="center">
         <s-text color="subdued">Running:</s-text>
@@ -297,7 +297,7 @@ export function BenchmarkForm({
     return (
       <>
         {typeToggle}
-        <s-section heading="Benchmark Configuration">
+        <s-section heading="Test Configuration">
           <s-paragraph>
             Export every product in your store using both the{" "}
             <s-text type="strong">paginated GraphQL query</s-text> and a{" "}
@@ -316,7 +316,7 @@ export function BenchmarkForm({
               {...(isLoading ? { loading: true } : {})}
               {...(disabled ? { disabled: true } : {})}
             >
-              Run Benchmark
+              Run Test
             </s-button>
           </div>
         </s-section>
@@ -436,7 +436,7 @@ export function BenchmarkForm({
   return (
     <>
       {typeToggle}
-      <s-section heading="Benchmark Configuration">
+      <s-section heading="Test Configuration">
         <s-paragraph>
           Create products using both the <s-text type="strong">Synchronous GraphQL API</s-text> and{" "}
           <s-text type="strong">Bulk Operations API</s-text> simultaneously, then compare
@@ -663,7 +663,7 @@ export function BenchmarkForm({
             {...(isLoading ? { loading: true } : {})}
             {...(disabled ? { disabled: true } : {})}
           >
-            Run Benchmark
+            Run Test
           </s-button>
         </div>
       </s-section>
@@ -799,15 +799,15 @@ export function BenchmarkForm({
         <s-box padding="base" background="subdued" border-radius="base">
           <s-stack direction="block" gap="small-200">
             <s-checkbox
-              label="Auto-delete products when benchmark completes"
+              label="Auto-delete products when test completes"
               checked={autoCleanup || undefined}
               onChange={(e: any) => setAutoCleanup(!!e.target?.checked)}
             />
             <s-text color="subdued">
               When enabled, a background bulk operation will delete every
-              product created by this benchmark (sync + bulk) once the run
+              product created by this test (sync + bulk) once the run
               finishes. You can also trigger cleanup later from the
-              <s-link href="/app/benchmarks"> Benchmark History</s-link> page.
+              <s-link href="/app/benchmarks"> Test History</s-link> page.
             </s-text>
           </s-stack>
         </s-box>
