@@ -234,14 +234,10 @@ export default function Landing() {
       </s-section>
 
       <s-section>
-        <s-stack direction="inline" gap="base" align-items="center">
-          <s-text color="subdued">
-            Already run some tests?
-          </s-text>
-          <s-button variant="tertiary" href="/app/benchmarks">
-            View history
-          </s-button>
-        </s-stack>
+        <s-paragraph>
+          <s-text color="subdued">Already run some tests?</s-text>{" "}
+          <s-link href="/app/benchmarks">View history</s-link>
+        </s-paragraph>
       </s-section>
     </s-page>
   );
