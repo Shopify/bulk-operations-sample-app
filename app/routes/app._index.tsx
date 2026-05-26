@@ -156,7 +156,7 @@ export default function Landing() {
             bucket and produce misleading numbers.
           </s-paragraph>
           <div style={{ marginTop: "8px" }}>
-            <s-button variant="tertiary" href="/app/benchmarks">
+            <s-button variant="tertiary" href="/app/bulk-operations">
               See status
             </s-button>
           </div>

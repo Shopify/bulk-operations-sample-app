@@ -69,19 +69,15 @@ export function BulkOperationStatus() {
     }
   }, []);
 
+  // Poll on a 5s cadence as long as the component is mounted. We deliberately
+  // don't stop when the current ops are all terminal — the page should also
+  // surface ops that get created while it's open (e.g. a cleanup kicked off
+  // from another tab or the Test History page).
   useEffect(() => {
     fetchStatus();
     intervalRef.current = setInterval(fetchStatus, 5000);
     return stopPolling;
   }, [fetchStatus, stopPolling]);
-
-  // Stop polling if all operations are in terminal state
-  useEffect(() => {
-    const hasActive = operations.some((op) => !TERMINAL_STATUSES.has(op.status));
-    if (!hasActive && operations.length > 0) {
-      stopPolling();
-    }
-  }, [operations, stopPolling]);
 
   const handleCancel = useCallback(async (operationId: string) => {
     setCanceling(operationId);
@@ -171,20 +167,12 @@ export function BulkOperationStatus() {
               return (
                 <s-table-row key={op.id}>
                   <s-table-cell>
-                    <s-text type="strong">{shortId}</s-text>
-                    {isActive && (
-                      <>
-                        {" "}
-                        <s-button
-                          variant="tertiary"
-                          tone="critical"
-                          onClick={() => handleCancel(op.id)}
-                          {...(canceling === op.id ? { loading: true } : {})}
-                        >
-                          Cancel
-                        </s-button>
-                      </>
-                    )}
+                    <s-stack direction="inline" gap="small-200" align-items="center">
+                      <s-text type="strong">{shortId}</s-text>
+                      {op.source === "cleanup" && (
+                        <s-badge tone="warning">Cleanup</s-badge>
+                      )}
+                    </s-stack>
                   </s-table-cell>
                   <s-table-cell>
                     <s-badge tone={(op.type === "MUTATION" ? "info" : "success") as any}>
@@ -202,7 +190,18 @@ export function BulkOperationStatus() {
                   <s-table-cell>{formatDuration(op.createdAt, op.completedAt)}</s-table-cell>
                   <s-table-cell>{formatTimeAgo(op.createdAt)}</s-table-cell>
                   <s-table-cell>
-                    {op.url ? (
+                    {isActive ? (
+                      // While the op is in flight there's no result to show,
+                      // so this slot doubles as the Cancel control.
+                      <s-button
+                        variant="secondary"
+                        tone="critical"
+                        onClick={() => handleCancel(op.id)}
+                        {...(canceling === op.id ? { loading: true } : {})}
+                      >
+                        Cancel
+                      </s-button>
+                    ) : op.url ? (
                       // COMPLETED ops get a signed URL to the full JSONL result.
                       <s-button
                         variant="secondary"

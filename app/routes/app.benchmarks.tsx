@@ -1,28 +1,32 @@
 import { useEffect, useRef, useState } from "react";
 import type { LoaderFunctionArgs, ActionFunctionArgs, HeadersFunction } from "react-router";
-import { useLoaderData, Form, useNavigation, useRevalidator } from "react-router";
+import { useLoaderData, Form, useNavigation, useNavigate } from "react-router";
 import { data } from "react-router";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import { authenticate, adminForBackgroundTask } from "../shopify.server";
-import { runBootSweep } from "../lib/benchmark.server";
+import { runBootSweep, fetchProductsCount } from "../lib/benchmark.server";
 import { listBenchmarks, deleteBenchmark, failBenchmark, getBenchmarkById } from "../lib/benchmark-db.server";
 import { getBenchmark } from "../lib/benchmark.server";
-import { runBenchmarkCleanup, getCurrentNukeRun, listNukeRuns, deleteNukeRun } from "../lib/cleanup.server";
+import { runBenchmarkCleanup, deleteNukeRun } from "../lib/cleanup.server";
 import { BULK_OPERATION_CANCEL } from "../lib/graphql/mutations";
+import { SHARED_PRODUCT_TAG } from "../lib/product-generator";
 import { formatDuration } from "../components/BenchmarkResults";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
-  await authenticate.admin(request);
+  const { session } = await authenticate.admin(request);
   // Clear stale `running` rows left over from a previous process before
   // we render the history table — otherwise an orphaned row would show
   // up with a green "running" badge until someone happened to poll it.
   await runBootSweep();
-  const [benchmarks, currentNuke, recentNukes] = await Promise.all([
+  // Live count of tagged products drives the Danger-zone label. Fetched
+  // in parallel with the DB reads; falls back to 0 on failure so the
+  // page still renders if Shopify is unreachable.
+  const admin = await adminForBackgroundTask(session.shop);
+  const [benchmarks, nukeTargetCount] = await Promise.all([
     listBenchmarks(),
-    getCurrentNukeRun(),
-    listNukeRuns(5),
+    fetchProductsCount(admin, SHARED_PRODUCT_TAG),
   ]);
-  return data({ benchmarks, currentNuke, recentNukes });
+  return data({ benchmarks, nukeTargetCount });
 };
 
 export const action = async ({ request }: ActionFunctionArgs) => {
@@ -128,12 +132,6 @@ function formatDateParts(date: string | Date): { date: string; time: string } {
   return { date: dateStr, time: timeStr };
 }
 
-/** Single-line variant kept for the small Recent-nuke-runs table. */
-function formatDate(date: string | Date): string {
-  const { date: d, time } = formatDateParts(date);
-  return `${d} · ${time}`;
-}
-
 /**
  * Capitalize a benchmark / nuke status for display. Maps the British
  * "cancelled" used in the DB to American "Canceled" for UI consistency
@@ -144,182 +142,23 @@ function formatStatus(status: string): string {
   return status.charAt(0).toUpperCase() + status.slice(1);
 }
 
-function CleanupBadge({ status }: { status: string }) {
-  const tone =
-    status === "completed" ? "success" :
-    status === "failed" ? "critical" :
-    status === "running" || status === "pending" ? "info" :
-    "neutral";
-  const label =
-    status === "none" ? "—" :
-    status === "pending" ? "Queued" :
-    status === "running" ? "Deleting…" :
-    status === "completed" ? "Deleted" :
-    status === "failed" ? "Failed" :
-    status;
-  return <s-badge tone={tone as any}>{label}</s-badge>;
-}
-
 /**
- * Step-aware progress indicator for the nuke job.
- *
- * We deliberately use a DIY CSS spinner here instead of `<s-spinner>`:
- * the Polaris web-component spinner occasionally stops animating when its
- * host element re-renders on each poll tick, which makes the job look
- * stuck even though the backend is working fine.
+ * Relative path the cleanup flows redirect to after kicking off a bulk
+ * operation. The in-app /app/bulk-operations page shows the live list of
+ * the app's own bulk ops, which is exactly what users want to monitor.
  */
-function NukeProgress({ currentNuke }: { currentNuke: any }) {
-  // Tick once a second so the elapsed label keeps moving — gives the user
-  // a second signal (besides the spinner) that things are alive.
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const id = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(id);
-  }, []);
-
-  const startedAt = currentNuke?.createdAt
-    ? new Date(currentNuke.createdAt).getTime()
-    : now;
-  const elapsedMs = Math.max(0, now - startedAt);
-
-  const status: string = currentNuke?.status ?? "pending";
-  const productCount: number = currentNuke?.productCount ?? 0;
-  const deletedCount: number = currentNuke?.deletedCount ?? 0;
-  const percent =
-    status === "deleting" && productCount > 0
-      ? Math.min(100, Math.round((deletedCount / productCount) * 100))
-      : null;
-
-  const { stepLabel, detail } = (() => {
-    switch (status) {
-      case "pending":
-        return { stepLabel: "Preparing…", detail: "Cancelling any in-flight bulk operations" };
-      case "querying":
-        return {
-          stepLabel: "Step 1 of 2 — Finding products to delete",
-          detail: "Running a bulk query against the store…",
-        };
-      case "deleting": {
-        const progress =
-          productCount > 0
-            ? `Deleted ${deletedCount.toLocaleString()} of ${productCount.toLocaleString()}` +
-              (percent !== null ? ` (${percent}%)` : "")
-            : "Bulk delete in progress…";
-        return {
-          stepLabel: "Step 2 of 2 — Deleting products",
-          detail: progress,
-        };
-      }
-      case "cancelling": {
-        const progressSoFar =
-          deletedCount > 0
-            ? `${deletedCount.toLocaleString()} products deleted before cancel`
-            : "Waiting for Shopify to acknowledge the cancel…";
-        return {
-          stepLabel: "Cancelling…",
-          detail: progressSoFar,
-        };
-      }
-      default:
-        return { stepLabel: `Nuke in progress — ${status}`, detail: undefined };
-    }
-  })();
-
-  return (
-    <>
-      {/* Inline keyframes — scoped to this component so we don't depend on
-          the web-components runtime being healthy. */}
-      <style>{`
-        @keyframes nuke-spinner-rotate { to { transform: rotate(360deg); } }
-        .nuke-spinner {
-          width: 20px;
-          height: 20px;
-          border: 2px solid rgba(0, 0, 0, 0.15);
-          border-top-color: rgb(46, 46, 46);
-          border-radius: 50%;
-          animation: nuke-spinner-rotate 0.8s linear infinite;
-          flex-shrink: 0;
-        }
-      `}</style>
-      <s-stack direction="inline" gap="base" align-items="center">
-        <div
-          className="nuke-spinner"
-          role="progressbar"
-          aria-label="Nuke in progress"
-        />
-        <div style={{ flex: 1, minWidth: 0 }}>
-        <s-stack direction="block" gap="small-100">
-          <s-text type="strong">{stepLabel}</s-text>
-          {detail && <s-text color="subdued">{detail}</s-text>}
-          {percent !== null && (
-            <div
-              role="progressbar"
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={percent}
-              style={{
-                height: 6,
-                width: "100%",
-                background: "rgba(0, 0, 0, 0.08)",
-                borderRadius: 3,
-                overflow: "hidden",
-              }}
-            >
-              <div
-                style={{
-                  height: "100%",
-                  width: `${percent}%`,
-                  background: "rgb(46, 46, 46)",
-                  transition: "width 0.3s ease-out",
-                }}
-              />
-            </div>
-          )}
-          <s-text color="subdued">Elapsed: {formatDuration(elapsedMs)}</s-text>
-        </s-stack>
-        </div>
-      </s-stack>
-    </>
-  );
-}
+const BULK_OPS_PATH = "/app/bulk-operations";
 
 function NukeSection({
-  currentNuke,
-  recentNukes,
-  guardSubmit,
+  targetCount,
 }: {
-  currentNuke: any;
-  recentNukes: any[];
-  /** Page-level synchronous double-submit guard. See BenchmarksPage. */
-  guardSubmit: (e: React.FormEvent<HTMLFormElement>) => void;
+  /** Live count of products carrying the shared sample-app tag. */
+  targetCount: number;
 }) {
-  const revalidator = useRevalidator();
-  const navigation = useNavigation();
+  const navigate = useNavigate();
   const [isStarting, setIsStarting] = useState(false);
-  const [isCancelling, setIsCancelling] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-
-  // Per-row loading flag: matches a specific Delete submission against
-  // the currently in-flight navigation so only the clicked row's
-  // button shows the loading spinner, not all of them.
-  const deletingNukeId =
-    navigation.state === "submitting" &&
-    navigation.formData?.get("_action") === "deleteNuke"
-      ? (navigation.formData.get("nukeRunId") as string | null)
-      : null;
-
-  const isActive =
-    currentNuke &&
-    ["pending", "querying", "deleting", "cancelling"].includes(currentNuke.status);
-  const isCancellingServer = currentNuke?.status === "cancelling";
-
-  // Poll the nuke status while active.
-  useEffect(() => {
-    if (!isActive) return;
-    const interval = setInterval(() => revalidator.revalidate(), 3000);
-    return () => clearInterval(interval);
-  }, [isActive, revalidator]);
 
   const handleNuke = async () => {
     setIsStarting(true);
@@ -328,11 +167,12 @@ function NukeSection({
       const resp = await fetch("/api/nuke/start", { method: "POST" });
       const json = await resp.json();
       if (!resp.ok || json.error) {
-        setErrorMsg(json.error || `Nuke failed (${resp.status})`);
+        setErrorMsg(json.error || `Cleanup failed to start (${resp.status})`);
         return;
       }
-      setConfirmOpen(false);
-      revalidator.revalidate();
+      // Cleanup runs in the background as a Shopify bulk operation. Send
+      // the user to the in-app Bulk Operations page to monitor progress.
+      navigate(BULK_OPS_PATH);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
@@ -340,62 +180,34 @@ function NukeSection({
     }
   };
 
-  const handleCancel = async () => {
-    setIsCancelling(true);
-    setErrorMsg(null);
-    try {
-      const resp = await fetch("/api/nuke/cancel", { method: "POST" });
-      const json = await resp.json();
-      if (!resp.ok || json.error) {
-        setErrorMsg(json.error || `Cancel failed (${resp.status})`);
-        return;
-      }
-      revalidator.revalidate();
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
-    } finally {
-      setIsCancelling(false);
-    }
-  };
-
   return (
     <s-section heading="Danger zone">
       <s-stack direction="block" gap="base">
         <s-paragraph>
-          <s-text type="strong">Delete every product in this store.</s-text>{" "}
-          This runs a bulk query to list all products, then a bulk
-          <s-text type="strong"> productDelete</s-text>. Runs in the background
-          — you can close this page.
+          <s-text type="strong">Delete every product this app created.</s-text>{" "}
+          Scoped to products tagged{" "}
+          <span style={{ display: "inline-flex", verticalAlign: "middle" }}>
+            <s-badge>{SHARED_PRODUCT_TAG}</s-badge>
+          </span>{" "}
+          (<s-text type="strong">{targetCount.toLocaleString()}</s-text>{" "}
+          {targetCount === 1 ? "product" : "products"} right now). Products you
+          created without that tag won't be touched.
         </s-paragraph>
 
         {errorMsg && (
-          <s-banner tone="critical" heading="Nuke error" dismissible>
+          <s-banner tone="critical" heading="Cleanup error" dismissible>
             {errorMsg}
           </s-banner>
         )}
 
-        {isActive ? (
-          <s-box padding="base" background="subdued" border-radius="base">
-            <s-stack direction="block" gap="base">
-              <NukeProgress currentNuke={currentNuke} />
-              <div>
-                <s-button
-                  variant="secondary"
-                  tone="critical"
-                  onClick={handleCancel}
-                  {...(isCancelling || isCancellingServer ? { loading: true } : {})}
-                  {...(isCancellingServer ? { disabled: true } : {})}
-                >
-                  {isCancellingServer ? "Cancelling…" : "Cancel"}
-                </s-button>
-              </div>
-            </s-stack>
-          </s-box>
-        ) : confirmOpen ? (
+        {confirmOpen ? (
           <s-box padding="base" background="subdued" border-radius="base">
             <s-stack direction="block" gap="base">
               <s-text type="strong">
-                Are you sure? This will delete every product in the store.
+                Are you sure? This will delete{" "}
+                {targetCount.toLocaleString()}{" "}
+                {targetCount === 1 ? "product" : "products"} tagged{" "}
+                <code>{SHARED_PRODUCT_TAG}</code>.
               </s-text>
               <s-stack direction="inline" gap="base">
                 <s-button
@@ -404,7 +216,7 @@ function NukeSection({
                   onClick={handleNuke}
                   {...(isStarting ? { loading: true } : {})}
                 >
-                  Yes, delete all products
+                  Yes, delete {targetCount.toLocaleString()} {targetCount === 1 ? "product" : "products"}
                 </s-button>
                 <s-button variant="tertiary" onClick={() => setConfirmOpen(false)}>
                   Cancel
@@ -418,77 +230,13 @@ function NukeSection({
               variant="primary"
               tone="critical"
               onClick={() => setConfirmOpen(true)}
+              {...(targetCount === 0 ? { disabled: true } : {})}
             >
-              Delete all products
+              {targetCount === 0
+                ? "No tagged products to delete"
+                : `Delete ${targetCount.toLocaleString()} ${targetCount === 1 ? "product" : "products"}`}
             </s-button>
           </div>
-        )}
-
-        {recentNukes.length > 0 && (
-          <s-stack direction="block" gap="small-200">
-            <s-text type="strong">Recent nuke runs</s-text>
-            <s-table variant="auto">
-              <s-table-header-row>
-                <s-table-header list-slot="primary">Started</s-table-header>
-                <s-table-header list-slot="labeled">Status</s-table-header>
-                <s-table-header list-slot="labeled">Found</s-table-header>
-                <s-table-header list-slot="labeled">Deleted</s-table-header>
-                <s-table-header>Actions</s-table-header>
-              </s-table-header-row>
-              <s-table-body>
-                {recentNukes.map((n) => {
-                  const isTerminal = [
-                    "completed",
-                    "failed",
-                    "cancelled",
-                  ].includes(n.status);
-                  return (
-                    <s-table-row key={n.id}>
-                      <s-table-cell>{formatDate(n.createdAt)}</s-table-cell>
-                      <s-table-cell>
-                        <s-badge
-                          tone={(
-                            n.status === "completed"
-                              ? "success"
-                              : n.status === "failed"
-                                ? "critical"
-                                : n.status === "cancelled"
-                                  ? "neutral"
-                                  : "info"
-                          ) as any}
-                        >
-                          {formatStatus(n.status)}
-                        </s-badge>
-                      </s-table-cell>
-                      <s-table-cell>{n.productCount.toLocaleString()}</s-table-cell>
-                      <s-table-cell>{n.deletedCount.toLocaleString()}</s-table-cell>
-                      <s-table-cell>
-                        {isTerminal ? (
-                          <Form method="post" onSubmit={guardSubmit}>
-                            <input type="hidden" name="_action" value="deleteNuke" />
-                            <input type="hidden" name="nukeRunId" value={n.id} />
-                            <s-button
-                              variant="secondary"
-                              tone="critical"
-                              type="submit"
-                              icon="delete"
-                              {...(deletingNukeId === n.id
-                                ? { loading: true, disabled: true }
-                                : {})}
-                            >
-                              Delete
-                            </s-button>
-                          </Form>
-                        ) : (
-                          <s-text color="subdued">—</s-text>
-                        )}
-                      </s-table-cell>
-                    </s-table-row>
-                  );
-                })}
-              </s-table-body>
-            </s-table>
-          </s-stack>
         )}
       </s-stack>
     </s-section>
@@ -496,9 +244,9 @@ function NukeSection({
 }
 
 export default function BenchmarksPage() {
-  const { benchmarks, currentNuke, recentNukes } = useLoaderData<typeof loader>();
+  const { benchmarks, nukeTargetCount } = useLoaderData<typeof loader>();
+  const navigate = useNavigate();
   const navigation = useNavigation();
-  const revalidator = useRevalidator();
   const isDeleting = navigation.state === "submitting";
 
   // Synchronous double-submit guard. `disabled={isDeleting}` only applies
@@ -537,16 +285,29 @@ export default function BenchmarksPage() {
   const isRowBusy = (rowId: string, forAction: string) =>
     submittingBenchmarkId === rowId && submittingAction === forAction;
 
-  // Revalidate every 3s while any benchmark has an active cleanup so the
-  // badges update without the user refreshing.
-  const hasActiveCleanup = benchmarks.some(
-    (b) => b.cleanupStatus === "pending" || b.cleanupStatus === "running",
-  );
-  useEffect(() => {
-    if (!hasActiveCleanup) return;
-    const interval = setInterval(() => revalidator.revalidate(), 3000);
-    return () => clearInterval(interval);
-  }, [hasActiveCleanup, revalidator]);
+  // Tracks which row's cleanup is mid-kickoff (fetch is in flight, redirect
+  // hasn't happened yet). Once we've fired the action the user gets sent
+  // to Shopify's Bulk Operations list, so this only ever matters for the
+  // very short window before navigation.
+  const [startingCleanupId, setStartingCleanupId] = useState<string | null>(null);
+
+  const startCleanup = async (benchmarkId: string) => {
+    if (startingCleanupId) return;
+    setStartingCleanupId(benchmarkId);
+    try {
+      const fd = new FormData();
+      fd.append("_action", "cleanup");
+      fd.append("benchmarkId", benchmarkId);
+      const resp = await fetch("", { method: "POST", body: fd });
+      if (!resp.ok) {
+        setStartingCleanupId(null);
+        return;
+      }
+      navigate(BULK_OPS_PATH);
+    } catch {
+      setStartingCleanupId(null);
+    }
+  };
 
   if (benchmarks.length === 0) {
     return (
@@ -561,11 +322,7 @@ export default function BenchmarksPage() {
             </s-button>
           </s-empty-state>
         </s-section>
-        <NukeSection
-          currentNuke={currentNuke}
-          recentNukes={recentNukes}
-          guardSubmit={guardSubmit}
-        />
+        <NukeSection targetCount={nukeTargetCount} />
       </s-page>
     );
   }
@@ -578,6 +335,7 @@ export default function BenchmarksPage() {
           bulk-deletes the products a run created;{" "}
           <s-text type="strong">Delete</s-text> removes the history row itself.
         </s-paragraph>
+        <div style={{ marginTop: "16px" }} />
         <s-table variant="auto">
           <s-table-header-row>
             <s-table-header list-slot="primary">Date</s-table-header>
@@ -586,7 +344,6 @@ export default function BenchmarksPage() {
             <s-table-header list-slot="labeled">Products</s-table-header>
             <s-table-header list-slot="labeled">Variants</s-table-header>
             <s-table-header list-slot="labeled">Result</s-table-header>
-            <s-table-header list-slot="labeled">Test data</s-table-header>
             <s-table-header>Actions</s-table-header>
           </s-table-header-row>
           <s-table-body>
@@ -646,71 +403,15 @@ export default function BenchmarksPage() {
                 <s-table-cell>{b.productCount.toLocaleString()}</s-table-cell>
                 <s-table-cell>{isQuery ? "—" : b.variantsPerProduct}</s-table-cell>
                 <s-table-cell>
-                  {/* Combined Result cell: winner badge + speedup on the
-                      first line, raw sync/bulk durations on the second.
-                      Replaces the old four-column Winner/Speedup/Sync
-                      Time/Bulk Time block, which on failed rows showed
-                      four "—" cells of dead weight. */}
+                  {/* Just the raw bulk/sync timings — de-emphasizing the
+                      "winning" framing in line with the results page. */}
                   {b.status === "completed" ? (
                     <div style={{ whiteSpace: "nowrap" }}>
-                      <s-stack direction="block" gap="small-100">
-                        <s-stack
-                          direction="inline"
-                          gap="small-200"
-                          align-items="center"
-                        >
-                          <s-text type="strong">
-                            {b.winner === "bulk"
-                              ? "Bulk wins"
-                              : b.winner === "sync"
-                                ? "Sync wins"
-                                : "Tie"}
-                          </s-text>
-                          <s-badge
-                            tone={(b.winner === "bulk" ? "success" : "info") as any}
-                          >
-                            {b.speedup.toFixed(1)}x
-                          </s-badge>
-                        </s-stack>
-                        <s-text color="subdued">
-                          {formatDuration(b.bulkDuration)} bulk ·{" "}
-                          {formatDuration(b.syncDuration)} sync
-                        </s-text>
-                      </s-stack>
+                      {formatDuration(b.bulkDuration)} bulk ·{" "}
+                      {formatDuration(b.syncDuration)} sync
                     </div>
                   ) : (
                     <s-text color="subdued">—</s-text>
-                  )}
-                </s-table-cell>
-                <s-table-cell>
-                  {isQuery ? (
-                    <s-text color="subdued">No data written</s-text>
-                  ) : (
-                    <s-stack direction="block" gap="small-100">
-                      <CleanupBadge status={b.cleanupStatus} />
-                      {b.cleanupStatus === "completed" && b.cleanupDeletedCount > 0 && (
-                        <s-text color="subdued">
-                          {b.cleanupDeletedCount.toLocaleString()} deleted
-                        </s-text>
-                      )}
-                      {b.cleanupStatus === "failed" && b.cleanupError && (
-                        // Full error in `title` so the user can hover to read
-                        // the long form; in the cell we show a tight
-                        // single-line preview to keep the column narrow.
-                        <span
-                          title={b.cleanupError}
-                          style={{
-                            display: "-webkit-box",
-                            WebkitLineClamp: 2,
-                            WebkitBoxOrient: "vertical",
-                            overflow: "hidden",
-                            maxWidth: "180px",
-                          }}
-                        >
-                          <s-text color="subdued">{b.cleanupError}</s-text>
-                        </span>
-                      )}
-                    </s-stack>
                   )}
                 </s-table-cell>
                 <s-table-cell>
@@ -733,19 +434,19 @@ export default function BenchmarksPage() {
                     ) : (
                       <>
                         {!isQuery && (b.cleanupStatus === "none" || b.cleanupStatus === "failed") && (
-                          <Form method="post" onSubmit={guardSubmit}>
-                            <input type="hidden" name="_action" value="cleanup" />
-                            <input type="hidden" name="benchmarkId" value={b.id} />
-                            <s-button
-                              variant="secondary"
-                              type="submit"
-                              icon="eraser"
-                              disabled={isDeleting || undefined}
-                              {...(isRowBusy(b.id, "cleanup") ? { loading: true } : {})}
-                            >
-                              Clean up
-                            </s-button>
-                          </Form>
+                          <s-button
+                            variant="secondary"
+                            icon="eraser"
+                            onClick={() => startCleanup(b.id)}
+                            disabled={
+                              isDeleting ||
+                              (startingCleanupId !== null && startingCleanupId !== b.id) ||
+                              undefined
+                            }
+                            {...(startingCleanupId === b.id ? { loading: true } : {})}
+                          >
+                            Clean up
+                          </s-button>
                         )}
                         <Form method="post" onSubmit={guardSubmit}>
                           <input type="hidden" name="_action" value="delete" />
@@ -772,11 +473,7 @@ export default function BenchmarksPage() {
         </s-table>
       </s-section>
 
-      <NukeSection
-        currentNuke={currentNuke}
-        recentNukes={recentNukes}
-        guardSubmit={guardSubmit}
-      />
+      <NukeSection targetCount={nukeTargetCount} />
     </s-page>
   );
 }

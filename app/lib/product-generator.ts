@@ -29,6 +29,14 @@ interface SeoInput {
   description: string;
 }
 
+/**
+ * Tag stamped on every product the sample app creates. The Danger-zone
+ * "Delete all" flow uses this tag to scope its bulk delete so the tool
+ * never touches products the merchant created themselves. Per-run tags
+ * (e.g. `bulk-ops-test-abc12345`) are layered on top for per-run cleanup.
+ */
+export const SHARED_PRODUCT_TAG = "bulk-ops-test";
+
 export interface ProductCreateInput {
   title: string;
   /** Optional explicit handle. When omitted, Shopify auto-derives from title. */
@@ -506,7 +514,7 @@ function generateProduct(
   const useCaseTags = sampleN(category.useCases, 2, index);
   const seasonTags = sampleN(category.seasons, 1, index);
   const tags = [
-    "bulk-ops-test",
+    SHARED_PRODUCT_TAG,
     ...(extraTag ? [extraTag] : []),
     slug(category.type),
     slug(adjective),

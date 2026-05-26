@@ -19,7 +19,7 @@ import {
   PRODUCT_DELETE_BULK_MUTATION,
   STAGED_UPLOADS_CREATE,
 } from "./graphql/mutations";
-import { MAX_BULK_OPS, recommendedOperationsCount } from "./product-generator";
+import { SHARED_PRODUCT_TAG } from "./product-generator";
 import {
   markCleanupCompleted,
   markCleanupFailed,
@@ -37,27 +37,6 @@ type AdminGraphQL = {
 const TERMINAL_STATUSES = new Set(["COMPLETED", "FAILED", "CANCELED", "EXPIRED"]);
 const POLL_INTERVAL_MS = 5000;
 const MAX_POLL_MINUTES = 60;
-
-/**
- * Split an array into (at most) MAX_BULK_OPS roughly-equal chunks, sized
- * using the same sweet-spot logic as product creation: more products means
- * more concurrent ops, up to the per-shop cap.
- */
-function chunkForBulkDelete<T>(items: T[]): T[][] {
-  const numChunks = Math.max(
-    1,
-    Math.min(MAX_BULK_OPS, recommendedOperationsCount(items.length), items.length),
-  );
-  if (numChunks === 1) return [items];
-  const chunkSize = Math.ceil(items.length / numChunks);
-  const chunks: T[][] = [];
-  for (let i = 0; i < numChunks; i++) {
-    const start = i * chunkSize;
-    const end = Math.min(start + chunkSize, items.length);
-    if (start < end) chunks.push(items.slice(start, end));
-  }
-  return chunks;
-}
 
 function sleep(ms: number) {
   return new Promise<void>((r) => setTimeout(r, ms));
@@ -193,75 +172,49 @@ async function pollBulkOperation(
  *
  * Returns per-op results (status + final count + result url).
  */
-async function runConcurrentBulkDeletes(
+/**
+ * Stage a JSONL of `{ input: { id } }` lines, kick off a single
+ * `bulkOperationRunMutation` for `productDelete`, then poll until terminal.
+ *
+ * Shopify caps each shop+app at one running bulk mutation at a time, so
+ * splitting the work into parallel chunks just produces "already in
+ * progress" userErrors. A single bulk op handles arbitrarily large id
+ * lists server-side anyway — Shopify processes them in parallel internally.
+ */
+async function runBulkDelete(
   admin: AdminGraphQL,
   ids: string[],
   label: string,
-  onOperationIds?: (opIds: string[]) => void | Promise<void>,
+  onOperationId?: (opId: string) => void | Promise<void>,
   onProgress?: (running: number) => void | Promise<void>,
-): Promise<{
-  opIds: string[];
-  statuses: string[];
-  resultUrls: Array<string | undefined>;
-  totalDeleted: number;
-}> {
-  const chunks = chunkForBulkDelete(ids);
-  console.log(
-    `${label} Splitting ${ids.length} ids into ${chunks.length} bulk op(s) ` +
-      `(~${Math.ceil(ids.length / chunks.length)} per op)`,
-  );
+): Promise<{ opId: string; status: string; resultUrl?: string; totalDeleted: number }> {
+  console.log(`${label} Deleting ${ids.length} products in a single bulk op`);
 
-  // Stage + start each op sequentially so we get stable ids to report back
-  // before we start polling. Starting is cheap compared to the actual work.
-  const opIds: string[] = [];
-  for (let i = 0; i < chunks.length; i++) {
-    const chunk = chunks[i]!;
-    const jsonl = chunk.map((id) => JSON.stringify({ input: { id } })).join("\n");
-    const stagedPath = await stageJsonl(admin, `${label}-chunk-${i}.jsonl`, jsonl);
-    const opId = await startBulkProductDelete(admin, stagedPath);
-    opIds.push(opId);
-    console.log(`${label} started op ${i + 1}/${chunks.length}: ${opId} (${chunk.length} ids)`);
+  const jsonl = ids.map((id) => JSON.stringify({ input: { id } })).join("\n");
+  const stagedPath = await stageJsonl(admin, `${label}-delete.jsonl`, jsonl);
+  const opId = await startBulkProductDelete(admin, stagedPath);
+  console.log(`${label} started op ${opId} (${ids.length} ids)`);
+  if (onOperationId) await onOperationId(opId);
+
+  let running = 0;
+  const terminal = await pollBulkOperation(admin, opId, async (node) => {
+    const n = node.rootObjectCount ? parseInt(node.rootObjectCount, 10) : 0;
+    if (Number.isFinite(n) && n >= 0) running = n;
+    if (onProgress) await onProgress(running);
+  });
+
+  // Prefer the result-file count over rootObjectCount — the result file
+  // reflects rows that produced a `deletedProductId`, so a row Shopify
+  // marked as a userError won't be counted.
+  let totalDeleted = running;
+  if (terminal.url) {
+    totalDeleted = await countDeletionsFromResultUrl(terminal.url);
+  } else if (terminal.rootObjectCount) {
+    const parsed = parseInt(terminal.rootObjectCount, 10);
+    if (Number.isFinite(parsed)) totalDeleted = parsed;
   }
-  if (onOperationIds) await onOperationIds(opIds);
 
-  // Each op keeps its own running count; the progress callback sees the sum.
-  const running = new Array<number>(opIds.length).fill(0);
-  const reportProgress = async () => {
-    if (!onProgress) return;
-    const total = running.reduce((a, b) => a + b, 0);
-    await onProgress(total);
-  };
-
-  const terminals = await Promise.all(
-    opIds.map((opId, i) =>
-      pollBulkOperation(admin, opId, async (node) => {
-        const n = node.rootObjectCount ? parseInt(node.rootObjectCount, 10) : 0;
-        if (Number.isFinite(n) && n >= 0) running[i] = n;
-        await reportProgress();
-      }),
-    ),
-  );
-
-  // Prefer authoritative deletion counts from each op's result file. If any
-  // op didn't produce a url (shouldn't happen on COMPLETED), fall back to
-  // the last `rootObjectCount` we saw.
-  const perOpCounts = await Promise.all(
-    terminals.map(async (node, i) => {
-      if (node.url) return countDeletionsFromResultUrl(node.url);
-      if (node.rootObjectCount) {
-        const parsed = parseInt(node.rootObjectCount, 10);
-        if (Number.isFinite(parsed)) return parsed;
-      }
-      return running[i] ?? 0;
-    }),
-  );
-
-  return {
-    opIds,
-    statuses: terminals.map((t) => t.status),
-    resultUrls: terminals.map((t) => t.url),
-    totalDeleted: perOpCounts.reduce((a, b) => a + b, 0),
-  };
+  return { opId, status: terminal.status, resultUrl: terminal.url, totalDeleted };
 }
 
 /** Download a JSONL result file and count `deletedProductId` entries. */
@@ -351,7 +304,6 @@ async function queryProductIdsByTag(
   admin: AdminGraphQL,
   tag: string,
 ): Promise<string[]> {
-  await cancelActiveBulkOps(admin);
   const query = `
     {
       products(query: "tag:${tag}") {
@@ -464,30 +416,20 @@ export async function runBenchmarkCleanup(
       return;
     }
 
-    console.log(`[cleanup ${benchmarkId}] Deleting ${ids.length} products`);
-    await cancelActiveBulkOps(admin);
-
-    const { opIds, statuses, totalDeleted } = await runConcurrentBulkDeletes(
+    const { status, totalDeleted } = await runBulkDelete(
       admin,
       ids,
       `[cleanup ${benchmarkId}]`,
-      async (opIdList) => {
-        // Keep a single id in the column for now — use the first op so the
-        // existing UI still has something to link to.
-        await markCleanupRunning(benchmarkId, opIdList[0]!);
+      async (opId) => {
+        await markCleanupRunning(benchmarkId, opId);
       },
     );
 
-    const allCompleted = statuses.every((s) => s === "COMPLETED");
-    if (!allCompleted) {
-      throw new Error(
-        `Cleanup ended with non-COMPLETED status(es): ${statuses.join(", ")}`,
-      );
+    if (status !== "COMPLETED") {
+      throw new Error(`Cleanup ended with non-COMPLETED status: ${status}`);
     }
     await markCleanupCompleted(benchmarkId, totalDeleted);
-    console.log(
-      `[cleanup ${benchmarkId}] Deleted ${totalDeleted} products across ${opIds.length} op(s)`,
-    );
+    console.log(`[cleanup ${benchmarkId}] Deleted ${totalDeleted} products`);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     console.error(`[cleanup ${benchmarkId}] Failed:`, msg);
@@ -631,11 +573,13 @@ async function runNuke(admin: AdminGraphQL, runId: string): Promise<void> {
       where: { id: runId },
       data: { status: "querying" },
     });
-    await cancelActiveBulkOps(admin);
 
+    // Scope the delete to products this app created (stamped with the
+    // shared tag). Products the merchant created without the tag are
+    // off-limits — the sample app shouldn't ever touch them.
     const query = `
       {
-        products {
+        products(query: "tag:'${SHARED_PRODUCT_TAG}'") {
           edges { node { id } }
         }
       }
@@ -694,18 +638,15 @@ async function runNuke(admin: AdminGraphQL, runId: string): Promise<void> {
       where: { id: runId },
       data: { status: "deleting" },
     });
-    await cancelActiveBulkOps(admin);
 
-    const { opIds: delOpIds, statuses, totalDeleted } = await runConcurrentBulkDeletes(
+    const { status, totalDeleted } = await runBulkDelete(
       admin,
       ids,
       `[nuke ${runId}]`,
-      async (opIds) => {
-        // Persist the op ids so existing readers see a value in the column.
-        // Multi-op runs are comma-joined; the full list is also logged.
+      async (opId) => {
         await prisma.nukeRun.update({
           where: { id: runId },
-          data: { deleteOperationId: opIds.join(",") },
+          data: { deleteOperationId: opId },
         });
       },
       async (running) => {
@@ -716,15 +657,11 @@ async function runNuke(admin: AdminGraphQL, runId: string): Promise<void> {
       },
     );
 
-    const anyCancelled = statuses.some((s) => s === "CANCELED");
-    const allCompleted = statuses.every((s) => s === "COMPLETED");
-    if (!allCompleted) {
-      if (anyCancelled || (await isNukeCancelling(runId))) {
+    if (status !== "COMPLETED") {
+      if (status === "CANCELED" || (await isNukeCancelling(runId))) {
         throw new NukeCancelledError();
       }
-      throw new Error(
-        `Product delete ended with non-COMPLETED status(es): ${statuses.join(", ")}`,
-      );
+      throw new Error(`Product delete ended with non-COMPLETED status: ${status}`);
     }
     await prisma.nukeRun.update({
       where: { id: runId },
@@ -734,8 +671,28 @@ async function runNuke(admin: AdminGraphQL, runId: string): Promise<void> {
         deletedCount: totalDeleted,
       },
     });
+
+    // The nuke deletes every product tagged `bulk-ops-test`, which covers
+    // each mutation test's products too. Mark all unfinished Benchmark
+    // rows as cleaned so the per-row "Clean up" button stops showing for
+    // tests whose products were just wiped by the nuke. We skip rows
+    // already in a terminal cleanup state (completed / pending / running)
+    // to avoid clobbering more accurate per-row data.
+    const benchmarkUpdate = await prisma.benchmark.updateMany({
+      where: {
+        type: "mutations",
+        cleanupStatus: { in: ["none", "failed"] },
+      },
+      data: {
+        cleanupStatus: "completed",
+        cleanupFinishedAt: new Date(),
+        cleanupError: null,
+      },
+    });
+
     console.log(
-      `[nuke ${runId}] Deleted ${totalDeleted}/${ids.length} products across ${delOpIds.length} op(s)`,
+      `[nuke ${runId}] Deleted ${totalDeleted}/${ids.length} products; ` +
+        `marked ${benchmarkUpdate.count} benchmark row(s) as cleaned`,
     );
   } catch (err) {
     const cancelled = err instanceof NukeCancelledError;
