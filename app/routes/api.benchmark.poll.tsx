@@ -41,7 +41,7 @@ export async function readBenchmarkForPoll(id: string) {
       productTag: benchmark.productTag || undefined,
       // Query-only selections, surfaced so the progress view can echo
       // what the user chose. Undefined for mutation runs.
-      queryFilterTag: benchmark.queryFilterTag,
+      queryFilterRange: benchmark.queryFilterRange,
       queryIncludeVariants: benchmark.queryIncludeVariants,
       startedAt: benchmark.startedAt,
       sync: benchmark.sync,

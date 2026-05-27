@@ -4,7 +4,7 @@ import { useLoaderData, Form, useNavigation, useNavigate } from "react-router";
 import { data } from "react-router";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import { authenticate, adminForBackgroundTask } from "../shopify.server";
-import { runBootSweep, fetchProductsCount } from "../lib/benchmark.server";
+import { runBootSweep, fetchProductsCountByTag } from "../lib/benchmark.server";
 import { listBenchmarks, deleteBenchmark, failBenchmark, getBenchmarkById } from "../lib/benchmark-db.server";
 import { getBenchmark } from "../lib/benchmark.server";
 import { runBenchmarkCleanup, deleteNukeRun } from "../lib/cleanup.server";
@@ -24,7 +24,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   const admin = await adminForBackgroundTask(session.shop);
   const [benchmarks, nukeTargetCount] = await Promise.all([
     listBenchmarks(),
-    fetchProductsCount(admin, SHARED_PRODUCT_TAG),
+    fetchProductsCountByTag(admin, SHARED_PRODUCT_TAG),
   ]);
   return data({ benchmarks, nukeTargetCount });
 };

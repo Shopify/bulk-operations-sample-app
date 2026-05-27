@@ -95,11 +95,11 @@ export interface BenchmarkState {
   /** If true, auto-trigger cleanup once the benchmark completes. */
   autoCleanup: boolean;
   /**
-   * Query-only: tag the runner filters to (e.g. `bulk-ops-test-abc12345`). When
-   * unset/empty the runner exports every product. Surfaced through the poll
-   * endpoint so the progress view can echo the user's selection.
+   * Query-only: ISO 8601 `{ start, end }` `created_at:` window the runner
+   * filters to. When unset the runner exports every product. Surfaced through
+   * the poll endpoint so the progress view can echo the user's selection.
    */
-  queryFilterTag?: string;
+  queryFilterRange?: { start: string; end: string };
   /**
    * Query-only: whether the variants block was included in the field
    * selection. Defaults to true; only meaningful for queries.
@@ -1513,16 +1513,51 @@ export async function pollBulkBenchmarks(
 // ---------------------------------------------------------------------------
 
 /**
+ * Build the `query` argument string for `products(query: …)` from a
+ * `created_at:` window. Returns `null` for no filter so the variable
+ * stays nullable on the GraphQL side.
+ */
+function buildCreatedAtQuery(
+  range?: { start: string; end: string },
+): string | null {
+  if (!range) return null;
+  return `created_at:>='${range.start}' created_at:<='${range.end}'`;
+}
+
+/**
  * Best-effort preflight: ask Shopify how many products exist so the UI can
  * render a real progress bar. Falls back to 0 (indeterminate) on failure.
+ *
+ * Used by the query-test scope picker — the optional `createdAtRange`
+ * mirrors what the runners filter by. For the cleanup/danger-zone count
+ * (products tagged with the shared cleanup tag), see {@link fetchProductsCountByTag}.
  */
 export async function fetchProductsCount(
   admin: AdminGraphQL,
-  tagFilter?: string,
+  createdAtRange?: { start: string; end: string },
+): Promise<number> {
+  return runProductsCountQuery(admin, buildCreatedAtQuery(createdAtRange));
+}
+
+/**
+ * Tag-scoped variant of {@link fetchProductsCount}. Used by the History page's
+ * danger-zone count to size up "products tagged with our shared cleanup tag"
+ * — a cleanup-domain concern, not a query-test scope.
+ */
+export async function fetchProductsCountByTag(
+  admin: AdminGraphQL,
+  tag: string,
+): Promise<number> {
+  return runProductsCountQuery(admin, `tag:'${tag}'`);
+}
+
+async function runProductsCountQuery(
+  admin: AdminGraphQL,
+  query: string | null,
 ): Promise<number> {
   try {
     const resp = await admin.graphql(PRODUCTS_COUNT_QUERY, {
-      variables: { query: tagFilter ? `tag:'${tagFilter}'` : null },
+      variables: { query },
     });
     const json: any = await resp.json();
     const count = json?.data?.productsCount?.count;
@@ -1544,7 +1579,10 @@ export async function runSyncQueryBenchmark(
   admin: AdminGraphQL,
   benchmarkId: string,
   pageSize: number,
-  options: { tagFilter?: string; includeVariants: boolean } = { includeVariants: true },
+  options: {
+    createdAtRange?: { start: string; end: string };
+    includeVariants: boolean;
+  } = { includeVariants: true },
 ) {
   const state = getBenchmark(benchmarkId);
   if (!state) return;
@@ -1583,7 +1621,7 @@ export async function runSyncQueryBenchmark(
           variables: {
             first: pageSize,
             after: cursor,
-            query: options.tagFilter ? `tag:'${options.tagFilter}'` : null,
+            query: buildCreatedAtQuery(options.createdAtRange),
             includeVariants: options.includeVariants,
           },
         });
@@ -1694,7 +1732,10 @@ export async function runSyncQueryBenchmark(
 export async function prepareBulkQueryBenchmark(
   admin: AdminGraphQL,
   benchmarkId: string,
-  options: { tagFilter?: string; includeVariants: boolean } = { includeVariants: true },
+  options: {
+    createdAtRange?: { start: string; end: string };
+    includeVariants: boolean;
+  } = { includeVariants: true },
 ): Promise<boolean> {
   const state = getBenchmark(benchmarkId);
   if (!state) return false;
@@ -1710,7 +1751,7 @@ export async function prepareBulkQueryBenchmark(
     const startResp = await admin.graphql(BULK_OPERATION_RUN_QUERY, {
       variables: {
         query: buildProductsBulkQuery({
-          tagFilter: options.tagFilter,
+          createdAtRange: options.createdAtRange,
           includeVariants: options.includeVariants,
         }),
       },

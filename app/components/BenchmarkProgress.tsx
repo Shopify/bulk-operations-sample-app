@@ -28,10 +28,11 @@ interface BenchmarkData {
    */
   productTag?: string;
   /**
-   * Query-only: tag the runner is filtering products by, or undefined
-   * for "all products". Echoed back in the running description.
+   * Query-only: ISO 8601 `created_at:` window the runner is filtering
+   * products by, or undefined for "all products". Echoed back in the
+   * running description.
    */
-  queryFilterTag?: string;
+  queryFilterRange?: { start: string; end: string };
   /** Query-only: whether the variants block is part of the field selection. */
   queryIncludeVariants?: boolean;
   startedAt: number;
@@ -376,12 +377,16 @@ export function BenchmarkProgress({ data, onCancel, isCanceling, onRefresh, isRe
           {isQuery ? (
             <>
               Exporting{" "}
-              {data.queryFilterTag ? (
+              {data.queryFilterRange ? (
                 <>
-                  products tagged{" "}
-                  <span style={{ display: "inline-flex", verticalAlign: "middle" }}>
-                    <s-badge>{data.queryFilterTag}</s-badge>
-                  </span>
+                  products created between{" "}
+                  <s-text type="strong">
+                    {new Date(data.queryFilterRange.start).toLocaleString()}
+                  </s-text>{" "}
+                  and{" "}
+                  <s-text type="strong">
+                    {new Date(data.queryFilterRange.end).toLocaleString()}
+                  </s-text>
                 </>
               ) : (
                 "every product in the store"

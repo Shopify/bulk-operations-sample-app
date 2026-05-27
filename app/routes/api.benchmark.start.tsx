@@ -106,16 +106,20 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   if (benchmarkType === "queries") {
     const rawPageSize = parseInt(formData.get("queryPageSize") as string, 10) || 250;
     const queryPageSize = Math.min(250, Math.max(1, rawPageSize));
-    const rawTag = formData.get("productTag");
-    const productTagFilter =
-      typeof rawTag === "string" && rawTag.length > 0 ? rawTag : undefined;
+    const rawStart = formData.get("dateRangeStart");
+    const rawEnd = formData.get("dateRangeEnd");
+    const createdAtRange =
+      typeof rawStart === "string" && rawStart.length > 0 &&
+      typeof rawEnd === "string" && rawEnd.length > 0
+        ? { start: rawStart, end: rawEnd }
+        : undefined;
     const includeVariants = formData.get("includeVariants") !== "false";
 
     // Preflight: fetch products count so the UI can render a real progress
-    // bar immediately. Scoped to the selected tag (or all products when no
-    // tag is set). On failure we fall back to 0 and the runner promotes
-    // `completed` into `total` as it discovers pages.
-    const totalProducts = await fetchProductsCount(backgroundAdmin, productTagFilter);
+    // bar immediately. Scoped to the selected `created_at:` window (or all
+    // products when no range is set). On failure we fall back to 0 and the
+    // runner promotes `completed` into `total` as it discovers pages.
+    const totalProducts = await fetchProductsCount(backgroundAdmin, createdAtRange);
     const benchmark = createBenchmark(
       {
         productCount: totalProducts,
@@ -132,7 +136,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     benchmark.sync.total = totalProducts;
     // Persist the query selections on the in-memory state so the poll
     // endpoint can surface them and the progress view can echo them back.
-    benchmark.queryFilterTag = productTagFilter;
+    benchmark.queryFilterRange = createdAtRange;
     benchmark.queryIncludeVariants = includeVariants;
     try {
       await createRunningBenchmark(benchmark);
@@ -164,7 +168,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
         // "Sync 3000 products · Bulk PREPARING" race. Mirrors the mutation
         // path's prepare-then-reset-clocks-then-race flow.
         const ok = await prepareBulkQueryBenchmark(backgroundAdmin, benchmark.id, {
-          tagFilter: productTagFilter,
+          createdAtRange,
           includeVariants,
         });
         if (!ok) {
@@ -173,7 +177,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
             backgroundAdmin,
             benchmark.id,
             queryPageSize,
-            { tagFilter: productTagFilter, includeVariants },
+            { createdAtRange, includeVariants },
           );
         } else {
           // Reset all clocks so the race starts now that bulk is running.
@@ -190,7 +194,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
 
           await Promise.all([
             runSyncQueryBenchmark(backgroundAdmin, benchmark.id, queryPageSize, {
-              tagFilter: productTagFilter,
+              createdAtRange,
               includeVariants,
             }),
             runBulkQueryBenchmark(backgroundAdmin, benchmark.id),
