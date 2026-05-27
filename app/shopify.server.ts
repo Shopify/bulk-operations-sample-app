@@ -23,6 +23,7 @@ const shopify = shopifyApp({
   authPathPrefix: "/auth",
   sessionStorage: new PrismaSessionStorage(prisma),
   distribution: AppDistribution.AppStore,
+  userAgentPrefix: "Bulk Ops Sample App",
   future: {
     expiringOfflineAccessTokens: true,
   },
