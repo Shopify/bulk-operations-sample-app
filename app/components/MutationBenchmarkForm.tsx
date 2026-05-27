@@ -158,7 +158,7 @@ const BULK_MUTATION_JSONL_SAMPLE = [
 /** Variables we pass to `bulkOperationRunMutation`. */
 const BULK_MUTATION_VARS = JSON.stringify(
   {
-    mutation: "mutation productCreate($input: ProductCreateInput!) { productCreate(product: $input) { product { id title } userErrors { field message } } }",
+    mutation: "mutation BulkOpsSampleAppProductCreate($input: ProductCreateInput!) { productCreate(product: $input) { product { id title } userErrors { field message } } }",
     stagedUploadPath: "tmp/1234567890/bulk/abc123/products.jsonl",
   },
   null,
