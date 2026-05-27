@@ -12,13 +12,21 @@ const QueryPreview = lazy(() =>
 
 interface QueryScope {
   label: string;
-  /** `null` means "All products"; otherwise the per-run mutation tag. */
-  productTag: string | null;
+  /**
+   * `null` means "All products"; otherwise an ISO 8601 `{ start, end }` window
+   * drawn from a past mutation test's run timestamps. Used as a `created_at:`
+   * filter — broader than the per-run tag (any non-test products created in
+   * that window also match) but materially faster on Shopify's index.
+   */
+  dateRange: { start: string; end: string } | null;
   count: number;
 }
 
 interface QueryBenchmarkFormProps {
-  onSubmit: (options: { productTag: string | null; includeVariants: boolean }) => void;
+  onSubmit: (options: {
+    dateRange: { start: string; end: string } | null;
+    includeVariants: boolean;
+  }) => void;
   isLoading: boolean;
   /**
    * When true, the Run button is disabled. Used to block starting a new
@@ -28,7 +36,7 @@ interface QueryBenchmarkFormProps {
   disabled?: boolean;
   /**
    * Options for what to export. Always includes "All products"; additional
-   * entries are recent mutation tests whose tag still has live products.
+   * entries are recent mutation tests whose window still has live products.
    * Empty array means the loader couldn't reach Shopify — we still render
    * a usable form, just without counts.
    */
@@ -67,21 +75,21 @@ export function QueryBenchmarkForm({
   // reach Shopify — keeps the form functional in degraded networks.
   const effectiveScopes: QueryScope[] = scopes.length
     ? scopes
-    : [{ label: "All products", productTag: null, count: 0 }];
+    : [{ label: "All products", dateRange: null, count: 0 }];
   const [scopeIndex, setScopeIndex] = useState(0);
   const [includeVariants, setIncludeVariants] = useState(true);
 
   const selectedScope = effectiveScopes[scopeIndex] ?? effectiveScopes[0]!;
-  const productTag = selectedScope.productTag;
+  const dateRange = selectedScope.dateRange;
 
   // Bulk query and variables shown in the preview reflect the current form
   // selections so the displayed code matches what we'll actually submit.
   const previewBulkQuery = useMemo(
     () => buildProductsBulkQuery({
-      tagFilter: productTag ?? undefined,
+      createdAtRange: dateRange ?? undefined,
       includeVariants,
     }),
-    [productTag, includeVariants],
+    [dateRange, includeVariants],
   );
   const previewBulkVars = useMemo(
     () => JSON.stringify({ query: previewBulkQuery }, null, 2),
@@ -92,18 +100,20 @@ export function QueryBenchmarkForm({
       {
         first: SYNC_QUERY_PAGE_SIZE,
         after: null,
-        query: productTag ? `tag:'${productTag}'` : null,
+        query: dateRange
+          ? `created_at:>='${dateRange.start}' created_at:<='${dateRange.end}'`
+          : null,
         includeVariants,
       },
       null,
       2,
     ),
-    [productTag, includeVariants],
+    [dateRange, includeVariants],
   );
 
   const handleRun = useCallback(() => {
-    onSubmit({ productTag, includeVariants });
-  }, [onSubmit, productTag, includeVariants]);
+    onSubmit({ dateRange, includeVariants });
+  }, [onSubmit, dateRange, includeVariants]);
 
   return (
     <>

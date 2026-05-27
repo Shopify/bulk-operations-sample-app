@@ -94,20 +94,25 @@ const VARIANTS_BLOCK = `        variants(first: 100) {
  * connections as separate JSONL lines with `__parentId`.
  *
  * Options:
- * - `tagFilter`: optional tag value. When provided, the `products` connection
- *   is filtered to `tag:'<value>'`. Bulk query syntax requires the filter as
- *   an inline argument since the outer mutation only accepts a query string.
+ * - `createdAtRange`: optional ISO 8601 `{ start, end }` window. When
+ *   provided, the `products` connection is filtered to
+ *   `created_at:>='<start>' created_at:<='<end>'`. `created_at:` performs
+ *   better than `tag:` on Shopify's product search index, so we prefer it
+ *   for scoping a query test to the window of a past mutation test, at
+ *   the cost of also matching any non-test products created in that window.
  * - `includeVariants`: when false, the heavy `variants(first: 100)` block is
  *   omitted. Cuts payload roughly in half for product-only exports.
  */
 export function buildProductsBulkQuery({
-  tagFilter,
+  createdAtRange,
   includeVariants,
 }: {
-  tagFilter?: string;
+  createdAtRange?: { start: string; end: string };
   includeVariants: boolean;
 }): string {
-  const filter = tagFilter ? `(query: "tag:'${tagFilter}'")` : "";
+  const filter = createdAtRange
+    ? `(query: "created_at:>='${createdAtRange.start}' created_at:<='${createdAtRange.end}'")`
+    : "";
   const variants = includeVariants ? VARIANTS_BLOCK : "";
   return `query BulkOpsSampleAppProductsBulk {
   products${filter} {

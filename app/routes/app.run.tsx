@@ -27,13 +27,14 @@ function normalizeType(value: string | null): BenchmarkType {
  * the export operates on — the entire catalog or just the products written by
  * a specific past mutation run.
  *
- * `productTag` is `null` for "all products" and a per-run tag string (e.g.
- * "bulk-ops-test-abc12345") for a specific past test. `count` is sourced live
- * from Shopify so cleaned-up tags drop out automatically.
+ * `dateRange` is `null` for "all products" and an ISO 8601 `{ start, end }`
+ * window (the source run's `createdAt` → `updatedAt`) for a specific past
+ * test. `count` is sourced live from Shopify so cleaned-up runs drop out
+ * automatically.
  */
 type QueryScope = {
   label: string;
-  productTag: string | null;
+  dateRange: { start: string; end: string } | null;
   count: number;
 };
 
@@ -49,26 +50,30 @@ type QueryScope = {
 async function loadQueryScopes(shop: string): Promise<QueryScope[]> {
   try {
     const admin = await adminForBackgroundTask(shop);
-    const recentTags = await listMutationBenchmarkTags(10);
+    const recentRuns = await listMutationBenchmarkTags(10);
 
-    const [totalCount, ...tagCounts] = await Promise.all([
+    const runRanges = recentRuns.map((r) => ({
+      start: r.createdAt.toISOString(),
+      end: r.updatedAt.toISOString(),
+    }));
+    const [totalCount, ...runCounts] = await Promise.all([
       fetchProductsCount(admin),
-      ...recentTags.map((t) => fetchProductsCount(admin, t.productTag)),
+      ...runRanges.map((range) => fetchProductsCount(admin, range)),
     ]);
 
     const scopes: QueryScope[] = [
-      { label: "All products", productTag: null, count: totalCount },
+      { label: "All products", dateRange: null, count: totalCount },
     ];
-    recentTags.forEach((tag, i) => {
-      const count = tagCounts[i] ?? 0;
+    recentRuns.forEach((run, i) => {
+      const count = runCounts[i] ?? 0;
       if (count > 0) {
-        const dateLabel = tag.createdAt.toLocaleDateString(undefined, {
+        const dateLabel = run.createdAt.toLocaleDateString(undefined, {
           month: "short",
           day: "numeric",
         });
         scopes.push({
-          label: `Test from ${dateLabel} (${tag.productTag})`,
-          productTag: tag.productTag,
+          label: `Test from ${dateLabel} (${run.productTag})`,
+          dateRange: runRanges[i]!,
           count,
         });
       }
@@ -296,7 +301,7 @@ export default function RunBenchmark() {
       autoCleanup: boolean,
       extras: {
         queryPageSize?: number;
-        productTag?: string | null;
+        dateRange?: { start: string; end: string } | null;
         includeVariants?: boolean;
       } = {},
     ) => {
@@ -313,8 +318,9 @@ export default function RunBenchmark() {
         if (extras.queryPageSize) {
           formData.append("queryPageSize", String(extras.queryPageSize));
         }
-        if (extras.productTag) {
-          formData.append("productTag", extras.productTag);
+        if (extras.dateRange) {
+          formData.append("dateRangeStart", extras.dateRange.start);
+          formData.append("dateRangeEnd", extras.dateRange.end);
         }
         if (extras.includeVariants === false) {
           formData.append("includeVariants", "false");
@@ -460,8 +466,8 @@ export default function RunBenchmark() {
 
       {phase === "config" && benchmarkType === "queries" && (
         <QueryBenchmarkForm
-          onSubmit={({ productTag, includeVariants }) =>
-            startBenchmark(0, 0, 1, false, { productTag, includeVariants })
+          onSubmit={({ dateRange, includeVariants }) =>
+            startBenchmark(0, 0, 1, false, { dateRange, includeVariants })
           }
           isLoading={isStarting}
           disabled={isNukeActive}
