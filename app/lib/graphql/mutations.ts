@@ -19,7 +19,7 @@
  * indentation levels and made the rendered block look jagged.
  */
 export const PRODUCTS_PAGINATED_QUERY = `#graphql
-  query paginatedProducts($first: Int!, $after: String, $query: String, $includeVariants: Boolean!) {
+  query BulkOpsSampleAppPaginatedProducts($first: Int!, $after: String, $query: String, $includeVariants: Boolean!) {
     products(first: $first, after: $after, query: $query) {
       edges {
         cursor
@@ -109,7 +109,7 @@ export function buildProductsBulkQuery({
 }): string {
   const filter = tagFilter ? `(query: "tag:'${tagFilter}'")` : "";
   const variants = includeVariants ? VARIANTS_BLOCK : "";
-  return `{
+  return `query BulkOpsSampleAppProductsBulk {
   products${filter} {
     edges {
       node {
@@ -158,14 +158,14 @@ export const PRODUCTS_BULK_QUERY = buildProductsBulkQuery({ includeVariants: tru
  * accurate total is worth it.
  */
 export const PRODUCTS_COUNT_QUERY = `#graphql
-  query productsCount($query: String) {
+  query BulkOpsSampleAppProductsCount($query: String) {
     productsCount(limit: null, query: $query) { count }
   }
 `;
 
 /** Sync path: create a single product via admin.graphql() */
 export const PRODUCT_CREATE = `#graphql
-  mutation productCreate($product: ProductCreateInput!) {
+  mutation BulkOpsSampleAppProductCreate($product: ProductCreateInput!) {
     productCreate(product: $product) {
       product {
         id
@@ -180,7 +180,7 @@ export const PRODUCT_CREATE = `#graphql
 `;
 
 /** Bulk path: mutation string passed to bulkOperationRunMutation */
-export const PRODUCT_CREATE_BULK_MUTATION = `mutation productCreate($input: ProductCreateInput!) {
+export const PRODUCT_CREATE_BULK_MUTATION = `mutation BulkOpsSampleAppProductCreate($input: ProductCreateInput!) {
   productCreate(product: $input) {
     product {
       id
@@ -195,7 +195,7 @@ export const PRODUCT_CREATE_BULK_MUTATION = `mutation productCreate($input: Prod
 
 /** Reserve a staged upload URL for JSONL */
 export const STAGED_UPLOADS_CREATE = `#graphql
-  mutation stagedUploadsCreate($input: [StagedUploadInput!]!) {
+  mutation BulkOpsSampleAppStagedUploadsCreate($input: [StagedUploadInput!]!) {
     stagedUploadsCreate(input: $input) {
       stagedTargets {
         url
@@ -215,7 +215,7 @@ export const STAGED_UPLOADS_CREATE = `#graphql
 
 /** Start a bulk mutation operation */
 export const BULK_OPERATION_RUN_MUTATION = `#graphql
-  mutation bulkOperationRunMutation($mutation: String!, $stagedUploadPath: String!) {
+  mutation BulkOpsSampleAppBulkOperationRunMutation($mutation: String!, $stagedUploadPath: String!) {
     bulkOperationRunMutation(mutation: $mutation, stagedUploadPath: $stagedUploadPath) {
       bulkOperation {
         id
@@ -231,7 +231,7 @@ export const BULK_OPERATION_RUN_MUTATION = `#graphql
 
 /** Poll a bulk operation by ID (single) */
 export const BULK_OPERATION_POLL = `#graphql
-  query bulkOperationPoll($id: ID!) {
+  query BulkOpsSampleAppBulkOperationPoll($id: ID!) {
     node(id: $id) {
       ... on BulkOperation {
         id
@@ -250,7 +250,7 @@ export const BULK_OPERATION_POLL = `#graphql
 
 /** Poll multiple bulk operations by IDs in a single query */
 export const BULK_OPERATIONS_POLL = `#graphql
-  query bulkOperationsPoll($ids: String!) {
+  query BulkOpsSampleAppBulkOperationsPoll($ids: String!) {
     bulkOperations(first: 10, query: $ids) {
       nodes {
         id
@@ -269,7 +269,7 @@ export const BULK_OPERATIONS_POLL = `#graphql
 
 /** Check for any currently running bulk mutation operation */
 export const CURRENT_BULK_OPERATION = `#graphql
-  query currentBulkOperation {
+  query BulkOpsSampleAppCurrentBulkOperation {
     currentBulkOperation(type: MUTATION) {
       id
       status
@@ -292,7 +292,7 @@ export const CURRENT_BULK_OPERATION = `#graphql
  * with a new run since Shopify caps concurrent ops per shop+app).
  */
 export const BULK_OPERATIONS_LIST = `#graphql
-  query bulkOperationsList {
+  query BulkOpsSampleAppBulkOperationsList {
     bulkOperations(first: 250, sortKey: CREATED_AT, reverse: true) {
       nodes {
         id
@@ -312,7 +312,7 @@ export const BULK_OPERATIONS_LIST = `#graphql
 `;
 
 /** Bulk mutation for deleting products (used by cleanup + nuke). */
-export const PRODUCT_DELETE_BULK_MUTATION = `mutation productDelete($input: ProductDeleteInput!) {
+export const PRODUCT_DELETE_BULK_MUTATION = `mutation BulkOpsSampleAppProductDelete($input: ProductDeleteInput!) {
   productDelete(input: $input) {
     deletedProductId
     userErrors {
@@ -324,7 +324,7 @@ export const PRODUCT_DELETE_BULK_MUTATION = `mutation productDelete($input: Prod
 
 /** Start a bulk QUERY operation (used to list all products for the nuke option) */
 export const BULK_OPERATION_RUN_QUERY = `#graphql
-  mutation bulkOperationRunQuery($query: String!) {
+  mutation BulkOpsSampleAppBulkOperationRunQuery($query: String!) {
     bulkOperationRunQuery(query: $query) {
       bulkOperation {
         id
@@ -340,7 +340,7 @@ export const BULK_OPERATION_RUN_QUERY = `#graphql
 
 /** Cancel a running bulk operation */
 export const BULK_OPERATION_CANCEL = `#graphql
-  mutation bulkOperationCancel($id: ID!) {
+  mutation BulkOpsSampleAppBulkOperationCancel($id: ID!) {
     bulkOperationCancel(id: $id) {
       bulkOperation {
         id
