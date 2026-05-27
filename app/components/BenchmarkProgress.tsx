@@ -424,7 +424,7 @@ export function BenchmarkProgress({ data, onCancel, isCanceling, onRefresh, isRe
             finishedAt={data.sync.finishedAt}
             color="#2196F3"
             errors={data.sync.errors}
-            concurrency={data.sync.concurrency}
+            concurrency={isQuery ? undefined : data.sync.concurrency}
             throttles={data.sync.throttles}
             pointsConsumed={data.sync.pointsConsumed}
             restoreRate={data.sync.restoreRate}
