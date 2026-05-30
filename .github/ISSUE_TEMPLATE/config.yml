@@ -1,0 +1,6 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Feedback and issues on Shopify Dev Community
+    url: https://community.shopify.dev/new-topic?category=graphql-troubleshooting&title=%5BBulk%20Operations%20Sample%20App%5D%20
+    about: Questions, bug reports, and feedback for this sample app should be
+      discussed on the Shopify Dev Community. Click to open a new topic.
