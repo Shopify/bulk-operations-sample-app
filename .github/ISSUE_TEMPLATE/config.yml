@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Ask the Shopify developer community
+    url: https://community.shopify.dev/new-topic?category=graphql-troubleshooting&title=%5BBulk%20Operations%20Sample%20App%5D%20
+    about: Questions, bug reports, and feedback for this sample app are best
+      discussed on the Shopify Developer Community. This link opens a new
+      post in #graphql-troubleshooting with the "[Bulk Operations Sample
+      App]" subject prefix pre-filled.
