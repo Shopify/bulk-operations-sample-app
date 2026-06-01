@@ -1,5 +1,5 @@
 {
-  "name": "editions-spring-26",
+  "name": "bulk-operations-sample-app",
   "private": true,
   "scripts": {
     "build": "react-router build",
