@@ -4,7 +4,7 @@ The code in this repository is provided as a sample. We're not actively
 accepting pull requests, but feedback and bug reports are welcome.
 
 Please post questions, bug reports, and feedback as a new topic in the
-[#graphql-troubleshooting category of the Shopify Dev Community][community],
+[GraphQL Troubleshooting category of the Shopify Dev Community][community],
 prefixed with `[Bulk Operations Sample App]` so other community members and
 maintainers can find related threads.
 
