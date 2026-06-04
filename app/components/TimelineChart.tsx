@@ -264,11 +264,6 @@ export function TimelineChart({
     ? projectedDomainMax(maxSeconds, finalData, totalProducts)
     : maxSeconds;
   const xTicks = computeTimeTicks(domainMax, { pinLast: !live });
-  // Clamp the y-axis upper bound to either the configured total (for
-  // mutation runs where we know it up front) or the nice-ceil of the
-  // highest observed value (for query runs where `totalProducts` comes
-  // from a potentially-imprecise preflight count). Either way the axis
-  // ends on a round number instead of something like 382343.
   const observedMax = Math.max(
     ...finalData.flatMap((d) =>
       Object.entries(d)
@@ -276,7 +271,24 @@ export function TimelineChart({
         .map(([, v]) => (typeof v === "number" ? v : 0)),
     ),
   );
-  const yMax = niceCeil(Math.max(totalProducts, observedMax));
+  // y-axis bound. For completed runs we pin to the configured total (or the
+  // nice-ceil of the highest observed value when `totalProducts` came from a
+  // potentially-imprecise preflight count) so the axis ends on a round
+  // number rather than something like 382343.
+  //
+  // For live runs we auto-fit with hysteresis: grow the axis only when the
+  // data has filled most of the current band, then jump to the next nice
+  // tier. Without this, a 100K-product run pins the axis to 100K from t=0
+  // and a slow sync path stays glued to the bottom (0.25% of the chart)
+  // while bulk shoots up — sync looks like it's not running at all. With a
+  // 0.7 threshold the axis sits at a sensible height (e.g. 1000) for the
+  // first sync samples, then bumps to 2500/5000/10000/… as the data catches
+  // up, always capped at the run's total target.
+  const GROWTH_THRESHOLD = 0.7;
+  const totalCeiling = totalProducts > 0 ? niceCeil(totalProducts) : Infinity;
+  const yMax = live
+    ? Math.min(niceCeil(observedMax / GROWTH_THRESHOLD), totalCeiling)
+    : niceCeil(Math.max(totalProducts, observedMax));
 
   return (
     <ResponsiveContainer width="100%" height={340}>
