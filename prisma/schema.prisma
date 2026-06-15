@@ -1,0 +1,100 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+// Note that some adapters may set a maximum length for the String type by default, please ensure your strings are long
+// enough when changing adapters.
+// See https://www.prisma.io/docs/orm/reference/prisma-schema-reference#string for more information
+datasource db {
+  provider = "sqlite"
+  url      = "file:dev.sqlite"
+}
+
+model Session {
+  id            String    @id
+  shop          String
+  state         String
+  isOnline      Boolean   @default(false)
+  scope         String?
+  expires       DateTime?
+  accessToken   String
+  userId        BigInt?
+  firstName     String?
+  lastName      String?
+  email         String?
+  accountOwner  Boolean   @default(false)
+  locale        String?
+  collaborator  Boolean?  @default(false)
+  emailVerified Boolean?  @default(false)
+  refreshToken        String?
+  refreshTokenExpires DateTime?
+}
+
+model Benchmark {
+  id                  String   @id @default(uuid())
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+  status              String   @default("running") // running, completed, failed
+
+  /// Benchmark kind. `mutations` = productCreate race (sync vs bulk);
+  /// `queries` = exporting every product (sync paginated vs bulk query).
+  type                String   @default("mutations") // mutations | queries
+
+  /// For query benchmarks: `first` arg on the paginated products query.
+  /// Ignored for mutation benchmarks.
+  queryPageSize       Int      @default(250)
+
+  productCount        Int
+  variantsPerProduct  Int
+  syncCompleted       Int      @default(0)
+  syncTotal           Int
+  syncErrors          Int      @default(0)
+  syncDuration        Int      @default(0) // milliseconds
+  syncAvgConcurrency  Float    @default(0)
+  syncThrottles       Int      @default(0)
+  bulkCompleted       Int      @default(0)
+  bulkTotal           Int
+  bulkStatus          String   @default("PREPARING")
+  bulkDuration        Int      @default(0) // milliseconds
+  bulkError           String?
+  bulkOperationCount  Int      @default(0)
+  bulkOperations      String   @default("[]") // JSON string of BulkSubOperation[]
+  /// Count of JSONL rows whose `productCreate` returned non-empty userErrors.
+  /// Shopify marks the bulk op COMPLETED even when individual rows fail
+  /// validation, so this captures the silent loss vs `bulkCompleted`.
+  bulkUserErrors      Int      @default(0)
+  /// Up to 5 deduplicated userError messages, JSON-serialized.
+  bulkUserErrorMessages String @default("[]")
+  timeline            String   @default("[]") // JSON string of TimelinePoint[]
+  winner              String   @default("pending") // pending, sync, bulk, unknown
+  speedup             Float    @default(0) // ratio
+
+  // Cleanup
+  autoCleanup         Boolean  @default(false)
+  productTag          String   @default("")      // e.g. "bulk-ops-test-a1b2c3" — safety-net tag on every created product
+  syncProductIds      String   @default("[]")    // JSON array of product gids created via sync path
+  bulkProductIds      String   @default("[]")    // JSON array of product gids created via bulk path
+  cleanupStatus       String   @default("none")  // none | pending | running | completed | failed
+  cleanupStartedAt    DateTime?
+  cleanupFinishedAt   DateTime?
+  cleanupOperationId  String?                    // bulk productDelete op id
+  cleanupDeletedCount Int      @default(0)
+  cleanupError        String?
+}
+
+// Tracks the "nuclear" delete-all-products-in-store operations.
+model NukeRun {
+  id                  String   @id @default(uuid())
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+  status              String   @default("pending") // pending | querying | deleting | completed | failed
+  queryOperationId    String?                       // bulk query op id (list products)
+  deleteOperationId   String?                       // bulk productDelete op id
+  productCount        Int      @default(0)          // discovered count
+  deletedCount        Int      @default(0)
+  finishedAt          DateTime?
+  error               String?
+}
